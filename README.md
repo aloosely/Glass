@@ -12,7 +12,7 @@ Open **index.html** in a browser to explore the offline prototype. No server, ac
 
 See the [updated scope and roadmap](SCOPE.md) for release priorities and hardware checks. Glass is a native Mac menu bar host and a full-screen iPad app. The HTML prototype is a separate design reference.
 
-**Development status** — Live view-only H.264 mirroring passed twice from the M4 MacBook Air to the 11-inch iPad simulator. The repeat showed at least 610 presentations at 2420 × 1566 with 609 changes between sampled frames. The physical iPad, remote input and wireless performance still need verification. See [TESTING.md](TESTING.md).
+**Development status** — On an earlier build, live view-only H.264 mirroring passed twice from the M4 MacBook Air to the 11-inch iPad simulator. The repeat showed at least 610 presentations at 2420 × 1566 with 609 changes between sampled frames. The 0.3.0 build passed the Mac stream tests. Simulator installation timed out. The new iPad UI, physical device, remote input and wireless performance still need verification. See [TESTING.md](TESTING.md).
 
 Use Xcode 27 with the macOS and iOS SDKs. The deployment targets are macOS 26 and iPadOS 26. The checked-in project requires no generator at build time. To regenerate it after changing the source file list, use XcodeGen 2.46 and `Scripts/glass generate`. The Swift package has no external dependencies.
 
@@ -37,9 +37,11 @@ The Mac installer launches `~/Applications/Glass Host.app`. Open its menu, check
 
 Use the chooser’s connection menu to restrict discovery to Wi-Fi, Ethernet or a local network. Hold two fingers still on the stream to open session controls. When the Mac allows remote control, use **Menus for** the active app to browse its commands. Switch **Finger input** from **Direct touch** to **Trackpad** for precise selection. Slide to move, tap to click, pause then drag to select and scroll with two fingers.
 
-To try single-window viewing, turn on **Allow window selection** in Glass Host. Tap **Choose a window** in the iPad session menu. This exposes window titles and potentially covered content to the paired iPad. The connection begins on the desktop. Selecting a window changes the view and suspends input. It does not restrict the pairing to one window. Choose **Return to desktop** to resume the full display.
+To try single-window viewing, turn on **Allow window selection** in Glass Host. Tap **Choose a window** in the iPad session menu. This exposes window titles and potentially covered content to the paired iPad. The connection begins on the desktop. Selecting a window suspends desktop input. The Mac can separately allow presses on verified visible buttons. It does not restrict the pairing to one window. Choose **Return to desktop** to resume the full display.
 
-Version 0.2 adds a running app switcher, Mac shortcuts, custom Pencil gestures, a lower-power profile and opt-in text transfer. Keep the Mac and iPad on matching versions. See the [interaction guide](IMPLEMENTATION.md) for gestures and limits. Run `Scripts/glass window-test` to exercise capture and decoding of a dedicated test panel on the Mac.
+The 0.3 preview adds experimental extended display and 120 Hz modes, Mac tablet events from Pencil, a paired USB bridge, optional system audio and visible window buttons. Each is opt-in. The [feature guide](IMPLEMENTATION.md#extended-features-in-03) explains the limits and controls. A physical iPad is still required for hardware validation. The Mac host uses private runtime interfaces for optional display creation.
+
+The app also includes a running app switcher, Mac shortcuts, selectable ink styles, per-Mac input settings, a lower-power profile and opt-in text and file transfer. Keep the Mac and iPad on matching versions. See the [interaction guide](IMPLEMENTATION.md) for gestures and limits. Run `Scripts/glass window-test` to exercise capture and decoding of a dedicated test panel on the Mac.
 
 ## Original design brief
 

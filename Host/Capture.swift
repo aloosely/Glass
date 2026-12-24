@@ -4,6 +4,7 @@ import GlassCore
 import ScreenCaptureKit
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
+  private let sound: ((SoundFrame) -> Void)?
   private let encoder: Encoder
   private let id: UUID
   private let queue = DispatchQueue(label: "glass.capture", qos: .userInteractive)
@@ -20,8 +21,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   init(
     id: UUID, source: Source, width: Int, height: Int, codec: Codec, rate: Int, fps: Int = 60,
+    sound: ((SoundFrame) -> Void)? = nil,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
+    self.sound = sound
     self.id = id
     self.output = output
     encoder = try Encoder(width: width, height: height, codec: codec, bitrate: rate, fps: fps)
@@ -33,7 +36,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     c.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
     c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     c.showsCursor = false
-    c.capturesAudio = false
+    c.capturesAudio = sound != nil
+    c.excludesCurrentProcessAudio = true
+    c.sampleRate = 48000
+    c.channelCount = 2
     let filter: SCContentFilter
     switch source {
     case .window(let window):
@@ -47,6 +53,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     let stream = SCStream(filter: filter, configuration: c, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+    if sound != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
     self.stream = stream
   }
   func start() async throws { try await stream?.startCapture() }
@@ -63,6 +70,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of type: SCStreamOutputType
   ) {
+    if active, type == .audio, let sound, let frame = SoundFrame(stream: id, sample: sampleBuffer) {
+      sound(frame)
+      return
+    }
     guard active, type == .screen, sampleBuffer.isValid,
       let info = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
         as? [[SCStreamFrameInfo: Any]],

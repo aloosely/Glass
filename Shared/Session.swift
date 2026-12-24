@@ -22,11 +22,12 @@ public enum StreamProfile: String, CaseIterable, Codable {
   case automatic = "Adaptive"
   case balanced = "Balanced"
   case economy = "Save power"
+  case highRefresh = "Up to 120 fps"
 
-  public var frameRate: Int { self == .economy ? 30 : 60 }
+  public var frameRate: Int { self == .economy ? 30 : (self == .highRefresh ? 120 : 60) }
   public var minimumLevel: Int {
     switch self {
-    case .automatic: return 0
+    case .automatic, .highRefresh: return 0
     case .balanced: return 1
     case .economy: return 2
     }
@@ -124,6 +125,7 @@ public struct ControlPreferences: Codable, Equatable {
   public var invertScroll = false
   public var remap = 0
   public var macStrip = true
+  public var pencilPressure: Bool?
   public var pointerSpeed: Double?
   public var autoKeyboard: Bool?
   public var dragDelay: Double?

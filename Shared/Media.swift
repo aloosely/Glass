@@ -11,7 +11,7 @@ public final class Encoder {
   private let session: VTCompressionSession
   private let frameRate: Int32
   public init(width: Int, height: Int, codec: Codec, bitrate: Int, fps: Int = 60) throws {
-    guard fps == 30 || fps == 60 else { throw Packet.Failure.invalid }
+    guard fps == 30 || fps == 60 || fps == 120 else { throw Packet.Failure.invalid }
     frameRate = Int32(fps)
     let spec: [CFString: Any] = [
       kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,

@@ -32,96 +32,132 @@ private struct HostSymbol: View {
 struct HostPanel: View {
   @ObservedObject var host: Host
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Label("Glass Host", systemImage: "rectangle.on.rectangle").font(.title2.bold())
-      Text(host.name).font(.headline)
-      HStack {
-        Circle().fill(host.sharing ? Color.green : Color.secondary).frame(width: 8, height: 8)
-        Text(host.status).foregroundStyle(.secondary)
-      }
-      if host.sharing || host.code != nil {
-        Button(host.sharing ? "Stop sharing" : "Cancel pairing", role: .destructive) { host.stop() }
-          .buttonStyle(.borderedProminent)
-      }
-      if let code = host.code {
-        if let image = qr(code) {
-          Image(nsImage: image).interpolation(.none).resizable().frame(width: 166, height: 166)
-            .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 15)).frame(
-              maxWidth: .infinity)
-        }
-        Text(code).font(.system(.caption, design: .monospaced))
-        Text(
-          "Scan only with your iPad. This grants access until you forget it. Code expires in two minutes."
-        ).font(.caption).foregroundStyle(.secondary)
-      } else if let peer = host.trusted {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        Label("Glass Host", systemImage: "rectangle.on.rectangle").font(.title2.bold())
+        Text(host.name).font(.headline)
         HStack {
-          Label("iPad · " + peer.prefix(6), systemImage: "ipad")
-          Spacer()
-          Button("Forget", role: .destructive) { host.forget() }
+          Circle().fill(host.sharing ? Color.green : Color.secondary).frame(width: 8, height: 8)
+          Text(host.status).foregroundStyle(.secondary)
         }
-        if host.paused {
-          Button("Resume sharing") { host.resume() }.buttonStyle(.borderedProminent)
+        if host.sharing || host.code != nil {
+          Button(host.sharing ? "Stop sharing" : "Cancel pairing", role: .destructive) {
+            host.stop()
+          }
+          .buttonStyle(.borderedProminent)
         }
-      } else {
-        Button("Pair iPad") { host.pair() }.buttonStyle(.borderedProminent)
-      }
-      Divider()
-      Picker("Display", selection: $host.selected) {
-        ForEach(host.screens) { Text($0.name).tag($0.id) }
-      }.onChange(of: host.selected) { host.restart() }
-      if !host.recording {
-        Button("Allow Screen Recording…") {
-          if !CGRequestScreenCaptureAccess() { settings("ScreenCapture") }
-          host.permissions()
+        if let code = host.code {
+          if let image = qr(code) {
+            Image(nsImage: image).interpolation(.none).resizable().frame(width: 166, height: 166)
+              .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 15)).frame(
+                maxWidth: .infinity)
+          }
+          Text(code).font(.system(.caption, design: .monospaced))
+          Text(
+            "Scan only with your iPad. This grants access until you forget it. Code expires in two minutes."
+          ).font(.caption).foregroundStyle(.secondary)
+        } else if let peer = host.trusted {
+          HStack {
+            Label("iPad · " + peer.prefix(6), systemImage: "ipad")
+            Spacer()
+            Button("Forget", role: .destructive) { host.forget() }
+          }
+          if !host.sharing && !host.paused {
+            if host.bridge == nil {
+              Button("Connect over USB…", systemImage: "cable.connector") { host.connectUSB() }
+              Text("First choose Wait for USB on the paired iPad. Experimental.").font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+              Button("Cancel USB") { host.cancelUSB() }
+            }
+          }
+          if host.paused {
+            Button("Resume sharing") { host.resume() }.buttonStyle(.borderedProminent)
+          }
+        } else {
+          Button("Pair iPad") { host.pair() }.buttonStyle(.borderedProminent)
         }
-      }
-      Toggle("Allow window selection", isOn: $host.allowWindows).toggleStyle(.switch)
-      if host.allowWindows {
-        Text(
-          "The paired iPad can list titles and view individual windows, including covered content."
-        )
-        .font(.caption).foregroundStyle(.secondary)
-      }
-      if host.sharing {
-        Toggle("Exchange files this session", isOn: $host.shareFiles).toggleStyle(.switch)
-        if host.shareFiles {
-          if host.filesReady {
-            TransferPanel(host.exchange)
-          } else {
-            Text("Available while sharing a desktop.").font(.caption)
+        Divider()
+        Picker("Display", selection: $host.selected) {
+          ForEach(host.screens) { Text($0.name).tag($0.id) }
+        }.onChange(of: host.selected) { host.restart() }
+        if !host.recording {
+          Button("Allow Screen Recording…") {
+            if !CGRequestScreenCaptureAccess() { settings("ScreenCapture") }
+            host.permissions()
           }
         }
-      }
-      if host.control {
-        Toggle("Share copied text this session", isOn: $host.shareText).toggleStyle(.switch)
-          .disabled(!host.sharing || !host.accessibility)
-        if host.shareText {
+        if host.space != nil {
+          Button("Remove extended display", role: .destructive) { host.removeSpace() }
+        } else if !host.sharing && host.code == nil && GlassSpace.isSupported() {
+          DisclosureGroup("Extended desktop · Experimental") {
+            Toggle("Request 120 Hz", isOn: $host.experimental120)
+            Button("Create iPad display") { host.createSpace() }
+            Text(
+              "Adds a display to macOS until you remove it or quit. Uses a private system interface."
+            )
+            .font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        Toggle("Allow window selection", isOn: $host.allowWindows).toggleStyle(.switch)
+        if host.allowWindows {
           Text(
-            "The paired iPad can read or replace plain text on this Mac’s clipboard until disconnect."
+            "The paired iPad can list titles and view individual windows, including covered content."
           )
           .font(.caption).foregroundStyle(.secondary)
         }
-      }
-      Toggle("Allow remote control", isOn: $host.control).toggleStyle(.switch)
-      if host.control && !host.accessibility {
-        Button("Allow Accessibility…") {
-          _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-          settings("Accessibility")
+        if host.sharing {
+          Toggle("Allow desktop audio this session", isOn: $host.allowSound).toggleStyle(.switch)
+          if host.allowSound {
+            Text(
+              host.soundOn
+                ? "System audio is streaming to iPad."
+                : "Enable Mac audio on the iPad to hear all desktop apps. No microphone."
+            )
+            .font(.caption).foregroundStyle(.secondary)
+          }
+          Toggle("Exchange files this session", isOn: $host.shareFiles).toggleStyle(.switch)
+          if host.shareFiles {
+            if host.filesReady {
+              TransferPanel(host.exchange)
+            } else {
+              Text("Available while sharing a desktop.").font(.caption)
+            }
+          }
         }
-      }
-      Divider()
-      HStack {
-        Button("Refresh access") {
-          host.permissions()
-          host.restart()
+        if host.control {
+          Toggle("Share copied text this session", isOn: $host.shareText).toggleStyle(.switch)
+            .disabled(!host.sharing || !host.accessibility)
+          if host.shareText {
+            Text(
+              "The paired iPad can read or replace plain text on this Mac’s clipboard until disconnect."
+            )
+            .font(.caption).foregroundStyle(.secondary)
+          }
         }
-        Spacer()
-        Button("Quit") {
-          host.stop()
-          NSApplication.shared.terminate(nil)
+        Toggle("Allow remote control", isOn: $host.control).toggleStyle(.switch)
+        if host.control && !host.accessibility {
+          Button("Allow Accessibility…") {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            settings("Accessibility")
+          }
         }
-      }
-    }.padding(20).frame(width: 326).onAppear { host.permissions() }
+        Divider()
+        HStack {
+          Button("Refresh access") {
+            host.permissions()
+            host.restart()
+          }
+          Spacer()
+          Button("Quit") {
+            host.stop()
+            NSApplication.shared.terminate(nil)
+          }
+        }
+      }.padding(20)
+    }.scrollBounceBehavior(.basedOnSize).frame(
+      width: 348, height: min(620, (NSScreen.main?.visibleFrame.height ?? 780) - 70)
+    ).onAppear { host.permissions() }
   }
   func settings(_ key: String) {
     NSWorkspace.shared.open(

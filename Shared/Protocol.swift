@@ -15,6 +15,7 @@ public enum WindowAction: String, Codable, CaseIterable {
 }
 public enum ButtonPhase: String, Codable { case move, down, up }
 public enum Input: Codable {
+  case pen(CGPoint, ButtonPhase, PenSample)
   case pointer(CGPoint, ButtonPhase, right: Bool, count: Int)
   case scroll(CGPoint, Double, Double)
   case key(Int, Bool)
@@ -31,8 +32,14 @@ public struct Display: Codable, Identifiable, Equatable {
   public var allowsWindows: Bool?
   public var window: WindowOption?
   public var profile: StreamProfile?
+  public var refreshHz: Int?
+  public var audioAvailable: Bool?
+  public var audioActive: Bool?
+  public var stylus: Bool?
+  public var supportsHighRefresh: Bool { window == nil && (refreshHz ?? 0) >= 119 }
   public var canReveal: Bool?
   public var canRefit: Bool?
+  public var windowControls: Bool?
   public var textSharing: Bool?
   public var fileSharing: Bool?
   // Preserve local work across a quality-only stream replacement. A
@@ -67,10 +74,13 @@ public enum Message: Codable {
   case stream(UUID, Display, [Display], Codec, Int, Int, Bool)
   case select(UInt32, Codec)
   case refreshVideo(UUID)
+  case pressControl(UUID, Double, UUID, CGPoint)
+  case controlResult(UUID, Bool)
   case refitWindow(UUID, UUID)
   case listWindows(UUID, UUID)
   case windows(UUID, UUID, [WindowOption])
   case watchWindow(UUID, UUID)
+  case audioEnabled(UUID, Bool)
   case profile(UUID, StreamProfile)
   case listApps(UUID, Double, UUID)
   case apps(UUID, UUID, [MacAppChoice])
@@ -107,6 +117,7 @@ public struct VideoFrame {
 public enum Packet {
   case message(Message)
   case video(VideoFrame)
+  case sound(SoundFrame)
   public enum Failure: Error { case invalid }
   public static let limit = 8 * 1024 * 1024
   public func encoded() throws -> Data {
@@ -116,6 +127,13 @@ public enum Packet {
       data.append(0)
       data.append(try JSONEncoder().encode(msg))
       guard data.count <= 65540 else { throw Failure.invalid }
+    case .sound(let frame):
+      data.append(2)
+      var stream = frame.stream.uuid
+      var index = frame.index.bigEndian
+      withUnsafeBytes(of: &stream) { data.append(contentsOf: $0) }
+      withUnsafeBytes(of: &index) { data.append(contentsOf: $0) }
+      data.append(frame.payload)
     case .video(let frame):
       guard frame.sets.count <= 3 else { throw Failure.invalid }
       data.append(1)
@@ -151,6 +169,12 @@ public enum Packet {
     switch try read(UInt8.self) {
     case 0 where body.count <= 65536:
       return .message(try JSONDecoder().decode(Message.self, from: body.dropFirst()))
+    case 2 where body.count <= 16409:
+      let id = UUID(uuid: try read(uuid_t.self))
+      let time = try read(UInt64.self).bigEndian
+      guard let sound = SoundFrame(stream: id, index: time, payload: try take(body.count - offset))
+      else { throw Failure.invalid }
+      return .sound(sound)
     case 1:
       let id = UUID(uuid: try read(uuid_t.self))
       let n = try read(UInt64.self).bigEndian

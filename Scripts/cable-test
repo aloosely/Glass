@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Use a local stand-in for the USB daemon. Never address the real USB socket."""
+import pathlib, tempfile, socket, subprocess, plistlib, struct, select, os
+
+root = pathlib.Path(__file__).resolve().parent.parent
+products = root / '.build/Xcode/Build/Products/Debug'
+with tempfile.TemporaryDirectory(prefix='glass-usb-',dir='/tmp') as tmp:
+    work = pathlib.Path(tmp)
+    path = str(work/'test.sock')
+    source = (root/'Host/CableBridge.swift').read_text()
+    assert source.count('/var/run/usbmuxd') == 1
+    (work/'CableBridge.swift').write_text(source.replace('/var/run/usbmuxd',path))
+    (work/'main.swift').write_text((root/'Scripts/CableProbe.swift').read_text())
+    subprocess.run(['xcrun','swiftc','-swift-version','5','-I',products,products/'GlassCore.o',
+                    'CableBridge.swift','main.swift','-o','probe'],cwd=work,check=True)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(path)
+        listener.settimeout(20)
+        listener.listen(2)
+        probe = subprocess.Popen([work/'probe'])
+        try:
+            for kind in ('ListDevices','Connect'):
+                conn,_ = listener.accept()
+                with conn:
+                    conn.settimeout(5)
+                    def read(count):
+                        data = bytearray()
+                        while len(data)<count:
+                            chunk = conn.recv(count-len(data))
+                            if not chunk: raise EOFError()
+                            data.extend(chunk)
+                        return bytes(data)
+                    n,version,message,tag=struct.unpack('<IIII',read(16))
+                    assert (version,message)==(1,8) and 16<n<65536
+                    fields=plistlib.loads(read(n-16))
+                    assert fields['MessageType']==kind
+                    if kind=='ListDevices':
+                        reply={'DeviceList':[{'DeviceID':123,'Properties':{'ConnectionType':'USB'}}]}
+                    else:
+                        assert fields['DeviceID']==123 and socket.ntohs(fields['PortNumber'])==49371
+                        reply={'Number':0,'MessageType':'Result'}
+                    payload=plistlib.dumps(reply)
+                    conn.sendall(struct.pack('<IIII',len(payload)+16,1,8,tag)+payload)
+                    if kind=='Connect':
+                        with socket.create_connection(('127.0.0.1',49371),5) as ipad:
+                            while probe.poll() is None:
+                                readable,_,_=select.select([ipad,conn],[],[],1)
+                                for src in readable:
+                                    data=src.recv(65536)
+                                    if not data: break
+                                    (ipad if src is conn else conn).sendall(data)
+                                else: continue
+                                break
+            raise SystemExit(probe.wait(timeout=5))
+        finally:
+            if probe.poll() is None: probe.terminate()

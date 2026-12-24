@@ -32,35 +32,13 @@ final class InputRouter {
     }
     switch input {
     case .pointer(let p, let phase, let right, let count):
-      guard screen.contains(p) else {
+      point(p, phase, right, count, screen, nil)
+    case .pen(let p, let phase, let sample):
+      guard sample.valid, phase != .move || button == false else {
         release()
         return
       }
-      last = p
-      let type: CGEventType
-      switch phase {
-      case .move:
-        type = button.map { $0 ? CGEventType.rightMouseDragged : .leftMouseDragged } ?? .mouseMoved
-      case .down:
-        guard button == nil else {
-          release()
-          return
-        }
-        button = right
-        type = right ? .rightMouseDown : .leftMouseDown
-      case .up:
-        guard button == right else {
-          release()
-          return
-        }
-        button = nil
-        type = right ? .rightMouseUp : .leftMouseUp
-      }
-      let e = CGEvent(
-        mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
-        mouseButton: (button ?? right) ? .right : .left)
-      e?.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(count, 3))))
-      post(e)
+      point(p, phase, false, 1, screen, sample)
     case .scroll(let p, let dx, let dy):
       guard screen.contains(p), abs(dx) < 10000, abs(dy) < 10000 else { return }
       let e = CGEvent(
@@ -98,6 +76,41 @@ final class InputRouter {
     case .window(let action, let token): ax.perform(action, token: token, screen: screen)
     case .release: release()
     }
+  }
+  private func point(
+    _ p: CGPoint, _ phase: ButtonPhase, _ right: Bool, _ count: Int,
+    _ screen: CGRect, _ sample: PenSample?
+  ) {
+    guard screen.contains(p) else {
+      release()
+      return
+    }
+    last = p
+    let type: CGEventType
+    switch phase {
+    case .move:
+      type = button.map { $0 ? CGEventType.rightMouseDragged : .leftMouseDragged } ?? .mouseMoved
+    case .down:
+      guard button == nil else {
+        release()
+        return
+      }
+      button = right
+      type = right ? .rightMouseDown : .leftMouseDown
+    case .up:
+      guard button == right else {
+        release()
+        return
+      }
+      button = nil
+      type = right ? .rightMouseUp : .leftMouseUp
+    }
+    let e = CGEvent(
+      mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
+      mouseButton: (button ?? right) ? .right : .left)
+    e?.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(count, 3))))
+    if let e, let sample { sample.decorate(e, phase: phase, screen: screen) }
+    post(e)
   }
   func release() {
     if let right = button {

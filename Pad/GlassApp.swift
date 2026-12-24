@@ -44,6 +44,10 @@ struct Root: View {
             Button("Cancel") { client.disconnect() }.buttonStyle(.glass)
           }.environment(\.colorScheme, .dark)
         }
+        if client.controlHint {
+          Text("Keep the window in front and tap a visible Mac button.").padding().glassEffect()
+            .allowsHitTesting(false)
+        }
         if let image = client.markup { Markup(image: image) { client.markup = nil } }
       } else {
         Chooser(client: client)
@@ -77,6 +81,13 @@ struct Chooser: View {
       Menu {
         Picker("Connection", selection: $client.route) {
           ForEach(Route.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        if !client.remembered.isEmpty {
+          Menu("Wait for USB", systemImage: "cable.connector") {
+            ForEach(client.remembered.keys.sorted(), id: \.self) { id in
+              Button(client.remembered[id] ?? id) { client.waitForUSB(id) }
+            }
+          }
         }
         Button("Refresh", systemImage: "arrow.clockwise") { client.browse() }
         ForEach(client.remembered.keys.sorted(), id: \.self) { id in
@@ -241,7 +252,9 @@ struct Controls: View {
             client.menu = false
           }
           if let window = client.display?.window {
-            Label(window.application + " · View only", systemImage: "macwindow")
+            Label(
+              window.application + (client.pressControls ? " · Buttons only" : " · View only"),
+              systemImage: "macwindow")
           } else if !client.control {
             Text("View only. Allow remote control and Accessibility on your Mac.").foregroundStyle(
               .secondary)
@@ -262,20 +275,41 @@ struct Controls: View {
                 Label("Choose a window", systemImage: "macwindow")
               }
             }
+            if display.audioAvailable == true {
+              Toggle(
+                "Mac audio",
+                isOn: Binding(get: { display.audioActive == true }, set: client.setSound))
+              if client.soundProblem {
+                Text("Check the iPad audio output, then try again.").foregroundStyle(.secondary)
+              }
+            }
             if let profile = display.profile {
               Picker(
                 "Stream quality", selection: Binding(get: { profile }, set: { client.profile($0) })
               ) {
-                ForEach(StreamProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(
+                  StreamProfile.allCases.filter {
+                    $0 != .highRefresh || display.supportsHighRefresh
+                  }, id: \.self
+                ) { Text($0.rawValue).tag($0) }
               }
               Text(
                 profile == .economy
                   ? "Up to 30 fps and 1440 pixels on the long edge for windows."
-                  : "Up to 60 fps. Quality adjusts with the connection."
+                  : (profile == .highRefresh
+                    ? "120 fps target. Check rendered updates during motion."
+                    : "Up to 60 fps. Quality adjusts with the connection.")
               )
               .font(.footnote).foregroundStyle(.secondary)
             }
             if display.window != nil {
+              if display.windowControls == true {
+                Toggle("Tap visible Mac buttons", isOn: $client.pressControls)
+                Text(
+                  "Requires an exposed, focused window. Use the desktop for typing, scrolling and dragging."
+                )
+                .font(.footnote).foregroundStyle(.secondary)
+              }
               if display.canRefit == true {
                 Button("Refit resized window", systemImage: "arrow.up.left.and.arrow.down.right") {
                   client.refitWindow()
@@ -356,6 +390,19 @@ struct Controls: View {
             }
           }
           PencilSettings()
+          if client.control, display.stylus == true {
+            Section {
+              Toggle(
+                "Send tablet pressure and tilt",
+                isOn: Binding(
+                  get: { client.controls.pencilPressure ?? false },
+                  set: { client.controls.pencilPressure = $0 }))
+            } footer: {
+              Text(
+                "Experimental. Includes Pencil rotation. Mac drawing apps may require a hardware tablet driver."
+              )
+            }
+          }
         }
         Section("Macs") {
           ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in

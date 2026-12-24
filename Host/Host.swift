@@ -14,6 +14,13 @@ final class Host: ObservableObject {
   @Published var accessibility = AXIsProcessTrusted()
   @Published private(set) var filesReady = false
   let exchange = FileExchange()
+  @Published var allowSound = false {
+    didSet {
+      if !allowSound { soundOn = false }
+      if sharing, oldValue != allowSound { restart() }
+    }
+  }
+  @Published private(set) var soundOn = false
   @Published var shareFiles = false {
     didSet { if sharing, oldValue != shareFiles { restart() } }
   }
@@ -37,6 +44,39 @@ final class Host: ObservableObject {
     }
   }
   @Published var selected = CGMainDisplayID()
+  @Published private(set) var space: GlassSpace?
+  @Published var experimental120 = false
+  func createSpace() {
+    guard !sharing, space == nil, !locked, sessionUnlocked else { return }
+    guard let newSpace = GlassSpace(frequency: experimental120 ? 120 : 60) else {
+      status = "Extended display unavailable on this Mac."
+      return
+    }
+    space = newSpace
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak newSpace] in
+      guard let self, let newSpace, self.space === newSpace else { return }
+      self.refreshScreens()
+      guard let screen = self.screens.first(where: { $0.id == newSpace.screenID }),
+        CGDisplayIsInMirrorSet(screen.id) == 0
+      else {
+        self.removeSpace()
+        self.status = "Couldn’t create a separate desktop."
+        return
+      }
+      if !self.sharing {
+        self.selected = screen.id
+        self.status = "Extended desktop · " + String(screen.refreshHz ?? 0) + " Hz reported"
+      }
+    }
+  }
+  func removeSpace() {
+    if selected == space?.screenID {
+      if sharing { end("Extended display closed") }
+      selected = CGMainDisplayID()
+    }
+    space = nil
+    refreshScreens()
+  }
   private struct WindowSource {
     let choice: WindowOption
     let windowID: CGWindowID
@@ -48,6 +88,8 @@ final class Host: ObservableObject {
   private var source: WindowSource?
   private var catalog = WindowCatalog<WindowSource>()
   private var listingWindows = false
+  private var capturedWindowSize: CGSize?
+  private var pressingControl = false
   private var recovery = VideoRecovery()
   @Published var screens: [Display] = []
   private var listener: NWListener?
@@ -103,8 +145,18 @@ final class Host: ObservableObject {
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      self?.refreshScreens()
-      if self?.sharing == true { self?.restart() }
+      guard let self else { return }
+      let prior = self.selected
+      self.refreshScreens()
+      if self.sharing {
+        if prior != self.selected
+          || (self.space?.screenID == prior && CGDisplayIsInMirrorSet(prior) != 0)
+        {
+          self.end("Selected display disconnected or began mirroring.")
+        } else {
+          self.restart()
+        }
+      }
     }
     NotificationCenter.default.addObserver(
       forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -119,7 +171,10 @@ final class Host: ObservableObject {
       guard let id = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else {
         return nil
       }
-      return Display(id, s.localizedName, CGDisplayBounds(id))
+      var info = Display(id, s.localizedName, CGDisplayBounds(id))
+      let rate = CGDisplayCopyDisplayMode(id)?.refreshRate ?? 0
+      info.refreshHz = rate.isFinite && rate > 0 && rate < 1000 ? Int(rate.rounded()) : 0
+      return info
     }
     if current == nil { selected = CGMainDisplayID() }
   }
@@ -179,6 +234,7 @@ final class Host: ObservableObject {
     cancelListener()
     code = nil
     end("Sharing stopped")
+    if space != nil { removeSpace() }
   }
   private func cancelListener() {
     listener?.cancel()
@@ -207,25 +263,64 @@ final class Host: ObservableObject {
           c.cancel()
           return
         }
-        let link = Link(c)
-        self.link = link
-        self.lastEcho = self.now
-        link.closed = { [weak self, weak link] in
-          guard let self, self.link === link else { return }
-          self.cleanup()
-          self.status = self.code == nil ? "Available" : "Scan on iPad"
+        guard self.bridge == nil else {
+          c.cancel()
+          return
         }
-        link.received = { [weak self, weak link] packet in
-          guard let self, self.link === link, case .message(let m) = packet else {
-            link?.close()
-            return
-          }
-          self.receive(m)
-        }
-        link.start()
+        self.attach(c)
       }
       l.start(queue: .main)
     } catch { status = "Cannot advertise this Mac" }
+  }
+  @Published private(set) var bridge: CableBridge?
+  func connectUSB() {
+    guard trusted != nil, !locked, !paused, sessionUnlocked, link == nil, bridge == nil,
+      let key = try? Vault.read("iPad")
+    else { return }
+    let cable = CableBridge()
+    bridge = cable
+    status = "Looking for the paired iPad on USB…"
+    cable.ready = { [weak self, weak cable] port in
+      guard let self, let cable, self.bridge === cable, self.sessionUnlocked, !self.paused,
+        !self.locked,
+        self.link == nil
+      else {
+        cable?.stop()
+        return
+      }
+      self.attach(
+        NWConnection(
+          host: "127.0.0.1", port: port, using: NetworkPolicy.parameters(key, nearby: false)))
+    }
+    cable.failed = { [weak self, weak cable] reason in
+      guard let self, let cable, self.bridge === cable else { return }
+      self.link?.close()
+      self.bridge = nil
+      self.status = reason
+    }
+    cable.start()
+  }
+  func cancelUSB() {
+    guard bridge != nil else { return }
+    end("USB connection cancelled")
+  }
+  private func attach(_ c: NWConnection) {
+    let link = Link(c)
+    self.link = link
+    self.lastEcho = self.now
+    link.closed = { [weak self, weak link] in
+      guard let self, self.link === link else { return }
+      self.cleanup()
+      self.status = self.code == nil ? "Available" : "Scan on iPad"
+    }
+    link.received = { [weak self, weak link] packet in
+      guard let self, self.link === link, case .message(let m) = packet else {
+        link?.close()
+        return
+      }
+      self.receive(m)
+    }
+    link.start()
   }
   private func receive(_ msg: Message) {
     guard sessionUnlocked, !locked, !paused else {
@@ -285,8 +380,18 @@ final class Host: ObservableObject {
       if !gate.presented && exchange.session == id { filesReady = true }
       gate.confirm(id)
       capture?.ack(n)
+    case .audioEnabled(let id, let requested):
+      guard gate.id == id, gate.presented, source == nil, allowSound, soundOn != requested else {
+        return
+      }
+      soundOn = requested
+      restart()
     case .profile(let id, let next):
       guard gate.id == id, gate.presented, profile != next else { return }
+      if next == .highRefresh && (source != nil || current?.supportsHighRefresh != true) {
+        restart()
+        return
+      }
       profile = next
       quality = Quality(
         constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30, profile: next)
@@ -390,6 +495,35 @@ final class Host: ObservableObject {
       default: break
       }
       input.apply(event, screen: screen.bounds)
+    case .pressControl(let id, let t, let token, let point):
+      guard !pressingControl, gate.allows(id, stamp: t, now: now), let source,
+        source.choice.id == token,
+        let size = capturedWindowSize, CGRect(origin: .zero, size: size).contains(point),
+        control, accessibility, allowWindows
+      else { return }
+      pressingControl = true
+      Task { @MainActor [weak self] in
+        let content = try? await SCShareableContent.excludingDesktopWindows(
+          true, onScreenWindowsOnly: true)
+        guard let self, self.gate.id == id else { return }
+        var pressed = false
+        defer {
+          self.pressingControl = false
+          self.link?.send(.controlResult(id, pressed))
+        }
+        func valid() -> Bool {
+          self.sharing && self.allowWindows && self.control && self.sessionUnlocked
+            && self.gate.allows(id, stamp: t, now: self.now) && self.source?.choice.id == token
+        }
+        guard valid(), let w = content?.windows.first(where: source.matches), w.isOnScreen,
+          w.frame.size == size, let title = w.title,
+          String(title.prefix(140)) == source.choice.title
+        else { return }
+        let position = CGPoint(x: w.frame.minX + point.x, y: w.frame.minY + point.y)
+        guard self.current?.bounds.contains(position) == true else { return }
+        pressed = self.input.ax.pressControl(
+          owner: source.owner, title: title, frame: w.frame, point: position, valid: valid)
+      }
     case .refitWindow(let stream, let window):
       guard gate.id == stream, gate.presented, allowWindows, source?.choice.id == window else {
         return
@@ -434,6 +568,7 @@ final class Host: ObservableObject {
         end("The window list changed. Reconnect to refresh it.")
         return
       }
+      soundOn = false
       source = choice
       restart()
     case .select(let id, let requested):
@@ -535,7 +670,26 @@ final class Host: ObservableObject {
           return
         }
         var announced = screen
+        announced.audioAvailable = source == nil && allowSound
+        announced.audioActive = announced.audioAvailable == true && soundOn
+        var audio: ((SoundFrame) -> Void)?
+        if announced.audioActive == true {
+          audio = { [weak self] sound in
+            let sent = ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async {
+              guard let self, self.gate.id == id, self.gate.presented, self.allowSound,
+                self.soundOn,
+                self.source == nil, self.now - sent < 0.12, self.now - self.lastEcho < 1
+              else { return }
+              self.link?.sendSound(sound)
+            }
+          }
+        }
         announced.allowsWindows = allowWindows
+        announced.stylus = canControl
+        if profile == .highRefresh && (source != nil || !screen.supportsHighRefresh) {
+          profile = .automatic
+        }
         announced.profile = profile
         announced.fileSharing = shareFiles && source == nil
         if announced.fileSharing == true {
@@ -561,6 +715,8 @@ final class Host: ObservableObject {
             return
           }
           captureSource = .window(target)
+          capturedWindowSize = target.frame.size
+          announced.windowControls = control && accessibility && !source.choice.title.isEmpty
           announced.canRefit = true
           announced.window = source.choice
           announced.bounds = CGRect(origin: .zero, size: target.frame.size)
@@ -572,8 +728,9 @@ final class Host: ObservableObject {
           h = 2 * Int((Double(w) * screen.bounds.height / screen.bounds.width / 2).rounded())
         }
         let capture = try Capture(
-          id: id, source: captureSource, width: w, height: h, codec: codec, rate: quality.rate,
-          fps: profile.frameRate
+          id: id, source: captureSource, width: w, height: h, codec: codec,
+          rate: profile == .highRefresh ? quality.rate * 2 : quality.rate,
+          fps: profile.frameRate, sound: audio
         ) { [weak self] frame in
           DispatchQueue.main.async {
             guard let self, self.gate.id == id else { return }
@@ -603,6 +760,8 @@ final class Host: ObservableObject {
     applications = ApplicationList()
     catalog = WindowCatalog()
     listingWindows = false
+    pressingControl = false
+    capturedWindowSize = nil
     input.release()
     input.ax.reset()
     appMenus.invalidate()
@@ -611,8 +770,11 @@ final class Host: ObservableObject {
     capture = nil
   }
   private func cleanup() {
+    bridge?.stop()
+    bridge = nil
     link = nil
     sharing = false
+    allowSound = false
     shareFiles = false
     shareText = false
     recovery = VideoRecovery()

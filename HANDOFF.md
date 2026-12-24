@@ -4,14 +4,14 @@ The private repository is [aloosely/Glass](https://github.com/aloosely/Glass). U
 
 ## Current checkpoint
 
-The owner requested feature work without frequent builds. Keep the simulator off and avoid automatic build loops. The last local install kit is 0.2.0 in .build/ReleaseKit on the development Mac. The source has subsequent uncompiled edits. A previous simulator install stalled and its temporary probe was removed. When ready to test, consolidate changes in one build. The commands below are reference steps for that milestone.
+The 0.3.0 host is installed on the development Mac. The matching unsigned device package and source kit live in `.build/ReleaseKit`. The 47 tests and the Mac video and USB fixtures passed. Simulator installation timed out before the new UI could run. Treat the simulator's existing install as outdated. Keep it shut down between tests, batch builds and avoid automatic build loops.
 
 ## Resume on this Mac
 
 1. Open the local Glass checkout and run `git status -sb`. Preserve local work and inspect any changes before updating. Check `git log -3 --oneline` and `gh release list` for the most recent checkpoints.
 2. Read [SCOPE.md](SCOPE.md), [IMPLEMENTATION.md](IMPLEMENTATION.md) and [TESTING.md](TESTING.md). The original design prototype in index.html and Research directory stay intact. All native code is in Host, Pad and Shared. No third-party streaming or control code is required.
-3. Run `swift test`, `Scripts/glass check` and `Scripts/package` to validate a checkout. Use the same team for Mac signing. Rebuild both apps together after wire format changes. Do not distribute credentials or pairing information.
-4. Reinstall the regular client with `Scripts/glass sim` for the dedicated simulator. Avoid running the simulator simultaneously with memory-heavy workloads. The physical iPad has been deferred. Do not install there until the owner chooses to.
+3. Run `Scripts/glass check` once for unit tests and Debug builds, followed by `Scripts/loopback-test` and `Scripts/cable-test`. Run `Scripts/package` only for a device release. Use the same team for Mac signing. Rebuild both apps together after wire format changes. Do not distribute credentials or pairing information.
+4. After a Debug build, run `SIM_ID=<dedicated-device-uuid> INSTALL_GLASS=1 Scripts/session-test` with the actual Glass 11 identifier. This runs the isolated panel test and updates the regular app on success. Avoid running the simulator simultaneously with memory-heavy workloads. The physical iPad has been deferred. Do not install there until the owner chooses to.
 5. For a release, inspect the changes, commit only source and project files, verify repo privacy, push main, and publish the IPA, source zip and SHA256SUMS from .build/ReleaseKit under a new version tag. Download them again, verify checksums, unzip the kit and run `python3 altstore.py --check` inside it.
 
 ## Acceptance work

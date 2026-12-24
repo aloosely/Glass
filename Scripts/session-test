@@ -6,13 +6,22 @@ umask 077
 dir=$(mktemp -d "$PWD/.build/session.XXXXXX")
 device=${SIM_ID:?Set SIM_ID to a dedicated simulator identifier}
 bundle=com.brianchen.glass.sessionprobe
+bounded() {
+  python3 -c 'import subprocess,sys
+try: sys.exit(subprocess.run(sys.argv[2:],timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired: sys.exit(124)' "$@"
+}
 booted=0
 installed=0
 cleanup() {
   if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
-  if ((installed)); then xcrun simctl uninstall "$device" "$bundle" || true; fi
+  if ((installed)); then bounded 60 xcrun simctl uninstall "$device" "$bundle" || true; fi
   if ((booted)); then xcrun simctl shutdown "$device" || true; fi
-  rm -rf "$dir"
+  python3 -c 'from pathlib import Path
+import shutil,sys
+p=Path(sys.argv[1]).resolve()
+assert p.parent==Path(".build").resolve() and p.name.startswith("session.")
+shutil.rmtree(p)' "$dir"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -51,7 +60,9 @@ codesign --force --sign - "$app"
 echo 'Test client built'
 xcrun simctl boot "$device"
 booted=1
-xcrun simctl install "$device" "$app"
+bounded 330 xcrun simctl bootstatus "$device" > "$dir/startup" || { tail -6 "$dir/startup"; exit 1; }
+echo "Simulator ready"
+bounded 90 xcrun simctl install "$device" "$app"
 installed=1
 echo 'Test client installed'
 "$dir/Probe" "$dir/config" &
@@ -61,6 +72,12 @@ for i in {1..100}; do
   sleep 0.2
 done
 read -r port secret < "$dir/config"
-SIMCTL_CHILD_GLASS_PROBE_PORT="$port" SIMCTL_CHILD_GLASS_PROBE_SECRET="$secret" xcrun simctl launch "$device" "$bundle"
+SIMCTL_CHILD_GLASS_PROBE_PORT="$port" SIMCTL_CHILD_GLASS_PROBE_SECRET="$secret" bounded 100 xcrun simctl launch "$device" "$bundle"
 wait "$server"
 server=
+if [[ "${INSTALL_GLASS:-0}" == 1 ]]; then
+  bounded 90 xcrun simctl install "$device" "$sim/Glass.app"
+  path=$(xcrun simctl get_app_container "$device" com.brianchen.glass.pad app)
+  cmp "$sim/Glass.app/Glass.debug.dylib" "$path/Glass.debug.dylib"
+  echo "Verified regular simulator client"
+fi

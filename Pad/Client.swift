@@ -35,6 +35,16 @@ final class Client: ObservableObject {
   private var transferRequest: UUID?
   private var reading = false
   private var rendered = FrameCounter()
+  private let audio = DesktopAudio()
+  @Published var soundProblem = false
+  func setSound(_ enabled: Bool) {
+    guard let stream, presented, display?.audioAvailable == true,
+      enabled != (display?.audioActive == true)
+    else { return }
+    if enabled { soundProblem = false }
+    if !enabled { audio.stop() }
+    link?.send(.audioEnabled(stream, enabled))
+  }
   @Published var display: Display?
   @Published var displays: [Display] = []
   @Published var windows: [WindowOption]?
@@ -42,6 +52,15 @@ final class Client: ObservableObject {
   private var expectedWindow: UUID?
   @Published var codec: Codec = .h264
   @Published var control = false
+  @Published var pressControls = false
+  @Published var controlHint = false
+  func pressWindowControl(_ point: CGPoint) {
+    guard let stream, let window = display?.window, display?.windowControls == true, pressControls,
+      presented,
+      stamp > 0, now - heartbeat < 0.75
+    else { return }
+    link?.send(.pressControl(stream, stamp, window.id, point))
+  }
   @Published var context = GlassCore.Context()
   @Published var menu = false {
     didSet {
@@ -179,14 +198,52 @@ final class Client: ObservableObject {
     pairing = nil
     connect(mac, secret: secret, pair: true)
   }
-  private func connect(_ mac: Mac, secret: Data, pair: Bool) {
+  private var usbListener: NWListener?
+  private var usb = false
+  func waitForUSB(_ id: String) {
+    guard let name = remembered[id], let key = try? Vault.read(id) else {
+      status = "Pair on the local network before using USB."
+      return
+    }
+    disconnect()
+    let mac = Mac(
+      name: name,
+      endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Cable.port)!))
+    guard mac.id == id else { return }
+    do {
+      let l = try Cable.listener(key: key)
+      usbListener = l
+      usb = true
+      target = mac
+      status = "Choose Connect over USB in Glass Host on the Mac."
+      l.newConnectionHandler = { [weak self, weak l] c in
+        guard let self, let l, self.usbListener === l, self.link == nil else {
+          c.cancel()
+          return
+        }
+        self.usbListener = nil
+        l.cancel()
+        self.connect(mac, secret: key, pair: false, connection: c)
+      }
+      l.stateUpdateHandler = { [weak self, weak l] state in
+        guard let self, let l, self.usbListener === l else { return }
+        if case .failed = state { self.disconnect("USB listener unavailable.") }
+      }
+      l.start(queue: .main)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self, weak l] in
+        guard let self, let l, self.usbListener === l else { return }
+        self.disconnect("USB connection timed out.")
+      }
+    } catch { disconnect("USB setup failed.") }
+  }
+  private func connect(_ mac: Mac, secret: Data, pair: Bool, connection: NWConnection? = nil) {
     target = mac
     status = attempts == 0 ? "Connecting…" : "Reconnecting…"
     heartbeat = now
     let replacement = pair ? NetworkPolicy.key() : nil
     let params = NetworkPolicy.parameters(secret)
     route.apply(to: params)
-    let l = GlassCore.Link(NWConnection(to: mac.endpoint, using: params))
+    let l = GlassCore.Link(connection ?? NWConnection(to: mac.endpoint, using: params))
     link = l
     l.ready = { [weak self, weak l] in
       guard let self, self.link === l else { return }
@@ -220,6 +277,10 @@ final class Client: ObservableObject {
     l.closed = { [weak self, weak l] in
       guard let self, self.link === l else { return }
       self.link = nil
+      if self.usb {
+        self.disconnect("USB connection ended.")
+        return
+      }
       if self.expectedWindow != nil {
         self.disconnect("Window sharing ended. Select the Mac to return to the desktop.")
         return
@@ -259,6 +320,7 @@ final class Client: ObservableObject {
       started = now
       stream = id
       self.display = display
+      if display.audioActive == true && display.window == nil { audio.start(id) }
       if display.fileSharing == true && display.window == nil {
         exchange.attach(id) { [weak self] event in
           guard let self, self.presented, self.stream == id else { return }
@@ -273,6 +335,11 @@ final class Client: ObservableObject {
       decoder = Decoder(codec, width: w, height: h)
       status = "Receiving desktop…"
       lastReport = now
+    case .message(.controlResult(let id, let success)):
+      guard stream == id, pressControls else { return }
+      controlHint = !success
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.controlHint = false
+      }
     case .message(.apps(let id, let ticket, let choices)):
       guard stream == id, menu, appRequest == ticket, control else { return }
       applications = choices
@@ -327,9 +394,17 @@ final class Client: ObservableObject {
         let fps = rendered.report(seconds: now - lastReport)
         receivedBytes = 0
         stats =
-          "\(link?.path ?? "")  ·  \(dimensions)  ·  \(Int((Double(count)/(now-lastReport)).rounded())) decoded fps  ·  \(fps) rendered fps  ·  \(mbps) Mbps"
+          "\(usb ? "USB bridge" : (link?.path ?? ""))  ·  \(dimensions)  ·  \(Int((Double(count)/(now-lastReport)).rounded())) decoded fps  ·  \(fps) rendered fps  ·  \(mbps) Mbps"
         count = 0
         lastReport = now
+      }
+    case .sound(let sound):
+      guard sound.stream == stream, presented, display?.audioActive == true, display?.window == nil
+      else { return }
+      audio.enqueue(sound) { [weak self] in
+        guard let self, self.stream == sound.stream else { return }
+        self.soundProblem = true
+        self.setSound(false)
       }
     case .video(let frame):
       guard stream == frame.stream, let decoder else { return }
@@ -551,6 +626,7 @@ final class Client: ObservableObject {
     status = "Changing display…"
   }
   private func reset(preservingView: Bool = false) {
+    audio.stop()
     exchange.detach()
     resetInput?()
     paint = nil
@@ -561,6 +637,8 @@ final class Client: ObservableObject {
     if !preservingView { markup = nil }
     stream = nil
     display = nil
+    pressControls = false
+    controlHint = false
     context = .init()
     decoder = nil
     hasImage = false
@@ -574,6 +652,9 @@ final class Client: ObservableObject {
     if !preservingView { mode = .fit }
   }
   func disconnect(_ reason: String = "") {
+    usbListener?.cancel()
+    usbListener = nil
+    usb = false
     generation = UUID()
     recovery = VideoRecovery()
     expectedWindow = nil
@@ -585,6 +666,7 @@ final class Client: ObservableObject {
     pairing = nil
     key = nil
     attempts = 0
+    soundProblem = false
     accepted = false
     status = reason
     old?.write(.message(.end("Disconnected"))) { old?.close() }

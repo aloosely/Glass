@@ -6,18 +6,23 @@ import XCTest
 @testable import GlassCore
 
 final class MediaTests: XCTestCase {
+  func testExtendedDesktopAt120EncoderSetting() throws {
+    try loopback(.hevc, width: 2420, height: 1668, nv12: true, fps: 120)
+  }
   func testH264() throws { try loopback(.h264) }
   func testHEVC() throws { try loopback(.hevc) }
   func testDesktopSizeH264() throws {
     try loopback(.h264, width: 2420, height: 1566, nv12: true)
   }
-  private func loopback(_ codec: Codec, width: Int = 640, height: Int = 480, nv12: Bool = false)
+  private func loopback(
+    _ codec: Codec, width: Int = 640, height: Int = 480, nv12: Bool = false, fps: Int = 60
+  )
     throws
   {
     let key = NetworkPolicy.key()
     let listener = try NWListener(using: NetworkPolicy.parameters(key, nearby: false))
     let encoder = try Encoder(
-      width: width, height: height, codec: codec, bitrate: nv12 ? 20_000_000 : 2_000_000)
+      width: width, height: height, codec: codec, bitrate: nv12 ? 20_000_000 : 2_000_000, fps: fps)
     let decoder = Decoder(codec, width: width, height: height)
     var image: CVPixelBuffer?
     XCTAssertEqual(

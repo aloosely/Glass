@@ -42,7 +42,7 @@ struct WindowPicker: View {
               }
             } footer: {
               Text(
-                "Window sharing is view only. A covered window can stay visible here. Switch back to Desktop to control the Mac."
+                "Window sharing starts view-only. Covered content can remain visible. Button access requires a visible, focused Mac window."
               )
             }
           }

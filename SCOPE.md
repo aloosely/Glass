@@ -10,13 +10,13 @@ Each row describes the native feature work in the preview and the remaining acce
 | --- | --- | --- |
 | 1 · Control | Direct touch and trackpad modes, keyboard mapping, Mac shortcuts, pointer, window controls and displays | Paired editing session, Bluetooth hardware, reconnect during a drag |
 | 2 · Native interaction | App menus, running-app switcher, Focus tracking, text editor, Scribble and local zoom | Third-party app behavior, complex input methods and custom Accessibility controls |
-| 3 · Pencil | Hover, separate squeeze and double-tap preferences, Pencil-only ink, undo, redo and export | Physical Pencil Pro, third-party Mac tablet pressure and tilt |
-| 4 · Windows | Independent view-only capture, picker, explicit return and bring-forward on desktop | Interactive isolated window input, extended and virtual displays |
-| 5 · Connections | Trusted local sessions, automatic, LAN, Wi-Fi and Ethernet filters | Proof of direct radio and cable paths, M3 Air and network changes |
-| 6 · Performance | Adaptive resolution and bitrate, power-saving profile, separate render and decode rates | Physical latency, energy, sustained 60 fps and experimental 120 fps |
-| 7 · Extras | Per-Mac input preferences, opt-in text and file handoff, native menus, private distribution and recovery instructions | File picker verification, audio, previews, privacy controls and accessibility testing |
+| 3 · Pencil | Hover, separate squeeze and double-tap preferences, Pencil-only ink, undo, redo, export and optional Mac pressure, tilt and rotation | Physical Pencil Pro, third-party Mac tablet pressure and tilt |
+| 4 · Windows | Window picker, refit, desktop return, optional visible button presses and experimental extended desktop | Test occlusion and display lifecycle. Free-form input is desktop-only |
+| 5 · Connections | Trusted local sessions, automatic, LAN, Wi-Fi and Ethernet filters plus experimental paired USB | Proof of direct radio and cable paths, M3 Air and network changes |
+| 6 · Performance | Adaptive resolution and bitrate, power-saving profile, separate render and decode rates, optional high refresh for eligible displays | Physical latency, energy, sustained 60 fps and experimental 120 fps |
+| 7 · Extras | Per-Mac input preferences, opt-in text and file handoff, native menus, opt-in desktop audio, private distribution and recovery instructions | File handling, audio sync and interruptions, privacy and accessibility on hardware |
 
-The source is ahead of the installable preview. Per-Mac pointer speed, drag timing, automatic keyboard, per-tool ink choices, manual window refitting, discovery refinements and stream continuity changes await a consolidated build. The [test ledger](TESTING.md) separates the verification stages.
+Use matching 0.3.0 apps. The package includes the per-Mac preferences, automatic keyboard, per-tool ink choices, window refit and stream continuity changes. Optional features and their limits are described in the [feature guide](IMPLEMENTATION.md#extended-features-in-03). The [test ledger](TESTING.md) separates the verification stages.
 
 ## Acceptance priorities
 
@@ -24,9 +24,9 @@ The source is ahead of the installable preview. Per-Mac pointer speed, drag timi
 | --- | --- | --- |
 | 1 · Desktop control | Select either paired Air, mirror a display, choose Fit, Fill or Focus, zoom locally, tap and drag with a finger, use a mouse or Pencil, scroll and select text. Switch to a relative trackpad for small targets. | Repeat real document editing, menu selection, window movement and scrolling at each zoom level. No input before a frame or after a switch. No stuck buttons or modifiers during interruption. |
 | 2 · Typing and touch adaptations | Use an ordinary Bluetooth case and separate mouse. Remap PC modifiers, repeat navigation and edit keys, use shortcuts, native floating or docked keyboard, IME, emoji and Scribble. Reach app menus and enlarged window buttons without obscuring the workspace. | Check with a third-party case first. Verify correct focus and cursor visibility, unplugging accessories during a shortcut, secure-field behavior and fallback when Accessibility information is incomplete. |
-| 3 · Windows | Choose a window by app or title. View it independently, then return explicitly to the desktop. Add precise control, window switching, readable sizing and restoration after the view-only path passes. | Check occlusion, movement between displays, resizing, sheets, full screen, minimize and close. For interactive windows require verified hit testing and focus immediately before input. Never type or click into the covering app. |
+| 3 · Windows | Choose a window by app or title. View it independently, then return explicitly to the desktop. Refit after a resize. Try button presses only when the Mac owner enables them. | Check occlusion, movement between displays, resizing, sheets, full screen, minimize and close. For interactive windows require verified hit testing and focus immediately before input. Never type or click into the covering app. |
 | 4 · Pencil | Use hover and precision clicks, choose actions with squeeze or double tap, annotate a frozen frame, erase, undo and share. Keep the ink local to iPad. | Physical Pencil Pro checks for palm rejection, local latency, pressure, tilt, roll and alignment. Keep handwriting recognition separate from drawing. Professional Mac tablet input has a separate compatibility test. |
-| 5 · Connections and performance | Resume trusted connections, switch between Macs, recover interrupted video, keep text legible and favor low latency. Verify same-network and router-free Wi-Fi, then investigate USB-C. | Measure actual interfaces and traffic, reconnect time, unique updates, end-to-end median and p95, energy and memory on both Airs. Target 60 fps with changing content. Compare H.264 and HEVC against Sidecar. |
+| 5 · Connections and performance | Resume trusted connections, switch between Macs, recover interrupted video, keep text legible and favor low latency. Verify same-network and router-free Wi-Fi, then test the paired USB bridge with Wi-Fi disabled. | Measure actual interfaces and traffic, reconnect time, unique updates, end-to-end median and p95, energy and memory on both Airs. Target 60 fps with changing content. Compare H.264 and HEVC against Sidecar. |
 | 6 · Finish | Add opt-in authorized Mac previews, more predictable gesture settings, accessible controls, dark and light mode refinements and clear recovery messages. | Test Dynamic Type, VoiceOver, Reduce Motion, interrupted sessions, lock, sleep and forgotten devices. Avoid saving a desktop preview by default. |
 
 Work on reliability, performance and privacy accompanies each stage. The next acceptance test is one uninterrupted editing session on a real iPad using a disposable document. Simulator testing continues while device signing is deferred.
@@ -42,12 +42,12 @@ Work on reliability, performance and privacy accompanies each stage. The next ac
 
 | Area | Decision |
 | --- | --- |
-| Direct wireless and wired | Keep encryption and explicit trust on every route. Investigate peer-to-peer Wi-Fi, USB networking and wired fallback independently. Verify cable use before labeling a route wired. |
-| Dedicated desktop | Evaluate an extended desktop at iPad-native resolution and independent app windows. Prefer supported APIs. Isolate any version-sensitive experiment so a macOS update cannot break normal mirroring. |
+| Direct wireless and wired | Keep encryption and explicit trust on every route. Test peer-to-peer Wi-Fi, Ethernet and the USB bridge independently. Verify cable use before labeling a route wired. |
+| Dedicated desktop | Validate extended desktop creation, native resolution, teardown and independent app windows. Prefer supported APIs. Isolate any version-sensitive experiment so a macOS update cannot break normal mirroring. |
 | 120 Hz | Separate local cursor, zoom and ink refresh from the video source. Require a true high-refresh source and count unique frames through presentation before claiming 120 fps. |
-| Mac drawing apps | Investigate pressure and tilt first, then roll and application-specific support. Verify in named Mac apps before offering a professional drawing mode. |
+| Mac drawing apps | Check transmitted pressure, tilt and rotation against app behavior. Verify in named Mac apps before offering a professional drawing mode. |
 | Optional workflows | Evaluate Mac app launch, trackpad gestures for Spaces and Mission Control, app-directed pinch, accessibility-based window sizing and a pointer-following magnifier. |
-| Privacy-sensitive extras | Text and file transfer require separate per-connection permissions on the Mac. Audio and private-network access away from home require separate consent and validation. Recording, persistent thumbnails, display darkening and automatic Mac locking are outside the first release. |
+| Privacy-sensitive extras | Text and file transfer require separate per-connection permissions on the Mac. Desktop audio requires both devices to opt in. Off-LAN access remains out of scope. Recording, persistent thumbnails, display darkening and automatic Mac locking are outside the first release. |
 
 ## Independence
 

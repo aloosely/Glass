@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0DA36F8EAEC4178369E56794 /* GlassCore in Frameworks */ = {isa = PBXBuildFile; productRef = CE4ABF9FA26B402D6DBCCED0 /* GlassCore */; };
 		11AFD4EED529D11CCBBDB094 /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = B32DE43968CE73C477CC3A30 /* Client.swift */; };
+		444BE909DBABB836639DD132 /* GlassSpace.m in Sources */ = {isa = PBXBuildFile; fileRef = 8E522ACA7606E11C25396F6A /* GlassSpace.m */; };
 		4644F7DA9B55B8DCE6A2629C /* WindowPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40708469B57F13DAC868BA7A /* WindowPicker.swift */; };
 		4CC51376C7733139D804B5D5 /* Capture.swift in Sources */ = {isa = PBXBuildFile; fileRef = E271BA70C145CDA3FFAEE9BF /* Capture.swift */; };
 		58D39FE38A695B0D30AE1BCC /* HostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D54DC1CB319CA2428049123 /* HostApp.swift */; };
@@ -21,10 +22,12 @@
 		992F29061D03F5027D5F088C /* Markup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1CD6CCE00EE233A415BD8FA /* Markup.swift */; };
 		9A89D9124071165DFC0E4CA4 /* Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB46D9093A0C41C2452F925 /* Host.swift */; };
 		9E02AE0814F3BC0D9D1B1EE8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 840E00ECC6C1C3E712BECC3A /* Assets.xcassets */; };
+		A85CC54EDD2DF069D22A257E /* CableBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57879175284298780721CD62 /* CableBridge.swift */; };
 		AE891B946507DD4A6F61B8F9 /* Accessibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77705FFD5BDC8771DA505734 /* Accessibility.swift */; };
 		B3B630EC690F321FD182F189 /* AppMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 095B0876F14CEC575CB3E998 /* AppMenus.swift */; };
 		B51DA2E6C1520F2FAC3A3616 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9494BE1D256A67B5AC849728 /* Renderer.swift */; };
 		D78344FE05CE83E9E363A75D /* GlassCore in Frameworks */ = {isa = PBXBuildFile; productRef = 63FBA6F48A4DA08DD9D98D0F /* GlassCore */; };
+		E8B54A3F8F2D2D2DEBA402D3 /* DesktopAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */; };
 		F4DB4D59068E5385DE1F9914 /* Text.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788B90A8F28A8C25D2160BC7 /* Text.swift */; };
 		FA050BFF04F8EFEE48469CE7 /* Surface.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF2372A9C939AABFC2B16631 /* Surface.swift */; };
 /* End PBXBuildFile section */
@@ -45,9 +48,12 @@
 		382CDD13E60C7409EF531F22 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		40708469B57F13DAC868BA7A /* WindowPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowPicker.swift; sourceTree = "<group>"; };
 		4494FF78A66108CD52DB87B6 /* Glass Host.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Glass Host.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopAudio.swift; sourceTree = "<group>"; };
+		57879175284298780721CD62 /* CableBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CableBridge.swift; sourceTree = "<group>"; };
 		5CC8F94BDCB6B34C08E09CFC /* CommandsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandsView.swift; sourceTree = "<group>"; };
 		695E2DA9A615C93CDB1001A7 /* GlassUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassUITests.swift; sourceTree = "<group>"; };
 		6D54DC1CB319CA2428049123 /* HostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostApp.swift; sourceTree = "<group>"; };
+		74B0EE1D2F6D00A8C81F14E4 /* GlassSpace.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GlassSpace.h; sourceTree = "<group>"; };
 		77705FFD5BDC8771DA505734 /* Accessibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accessibility.swift; sourceTree = "<group>"; };
 		788B90A8F28A8C25D2160BC7 /* Text.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Text.swift; sourceTree = "<group>"; };
 		7B78C90E63BC080DF6F2CAF6 /* Glass.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Glass.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -55,6 +61,7 @@
 		840E00ECC6C1C3E712BECC3A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		883E7739D7682AAB43E1CF63 /* GlassApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassApp.swift; sourceTree = "<group>"; };
 		88A92A7B32AEFB6C623710B6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		8E522ACA7606E11C25396F6A /* GlassSpace.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GlassSpace.m; sourceTree = "<group>"; };
 		9494BE1D256A67B5AC849728 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 		9B23B6B5080DAE4E85884F1E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		ADB46D9093A0C41C2452F925 /* Host.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Host.swift; sourceTree = "<group>"; };
@@ -92,7 +99,10 @@
 				77705FFD5BDC8771DA505734 /* Accessibility.swift */,
 				095B0876F14CEC575CB3E998 /* AppMenus.swift */,
 				840E00ECC6C1C3E712BECC3A /* Assets.xcassets */,
+				57879175284298780721CD62 /* CableBridge.swift */,
 				E271BA70C145CDA3FFAEE9BF /* Capture.swift */,
+				74B0EE1D2F6D00A8C81F14E4 /* GlassSpace.h */,
+				8E522ACA7606E11C25396F6A /* GlassSpace.m */,
 				ADB46D9093A0C41C2452F925 /* Host.swift */,
 				6D54DC1CB319CA2428049123 /* HostApp.swift */,
 				9B23B6B5080DAE4E85884F1E /* Info.plist */,
@@ -144,6 +154,7 @@
 				382CDD13E60C7409EF531F22 /* Assets.xcassets */,
 				B32DE43968CE73C477CC3A30 /* Client.swift */,
 				5CC8F94BDCB6B34C08E09CFC /* CommandsView.swift */,
+				4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */,
 				883E7739D7682AAB43E1CF63 /* GlassApp.swift */,
 				88A92A7B32AEFB6C623710B6 /* Info.plist */,
 				E1CD6CCE00EE233A415BD8FA /* Markup.swift */,
@@ -296,6 +307,7 @@
 			files = (
 				11AFD4EED529D11CCBBDB094 /* Client.swift in Sources */,
 				77BCDADBDA8CBC2668FD50C6 /* CommandsView.swift in Sources */,
+				E8B54A3F8F2D2D2DEBA402D3 /* DesktopAudio.swift in Sources */,
 				5A35FB0B9F26566DFE03478E /* GlassApp.swift in Sources */,
 				992F29061D03F5027D5F088C /* Markup.swift in Sources */,
 				B51DA2E6C1520F2FAC3A3616 /* Renderer.swift in Sources */,
@@ -312,7 +324,9 @@
 			files = (
 				AE891B946507DD4A6F61B8F9 /* Accessibility.swift in Sources */,
 				B3B630EC690F321FD182F189 /* AppMenus.swift in Sources */,
+				A85CC54EDD2DF069D22A257E /* CableBridge.swift in Sources */,
 				4CC51376C7733139D804B5D5 /* Capture.swift in Sources */,
+				444BE909DBABB836639DD132 /* GlassSpace.m in Sources */,
 				9A89D9124071165DFC0E4CA4 /* Host.swift in Sources */,
 				58D39FE38A695B0D30AE1BCC /* HostApp.swift in Sources */,
 				5DC71DF9E0EF3CD2369F56BA /* InputRouter.swift in Sources */,
@@ -343,6 +357,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.brianchen.glass.host;
 				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = Host/GlassSpace.h;
 			};
 			name = Debug;
 		};
@@ -399,7 +414,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -414,7 +429,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -471,6 +486,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.brianchen.glass.host;
 				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = Host/GlassSpace.h;
 			};
 			name = Release;
 		};
@@ -510,7 +526,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -531,7 +547,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

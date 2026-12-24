@@ -155,3 +155,49 @@ extension Accessibility {
     return AXUIElementPerformAction(match, kAXRaiseAction as CFString) == .success
   }
 }
+
+extension Accessibility {
+  // Send AXPress directly to a verified control. There is no global mouse
+  // fallback, even when another app covers the selected point.
+  func pressControl(owner: pid_t, title: String, frame: CGRect, point: CGPoint, valid: () -> Bool)
+    -> Bool
+  {
+    guard AXIsProcessTrusted(), !title.isEmpty, frame.contains(point),
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == owner
+    else { return false }
+    let app = AXUIElementCreateApplication(owner)
+    AXUIElementSetMessagingTimeout(app, 0.035)
+    guard let focused = app.child(kAXFocusedWindowAttribute), focused.rect == frame,
+      focused.value(kAXTitleAttribute) as? String == title,
+      let windows = app.value(kAXWindowsAttribute) as? [AXUIElement], windows.count <= 40
+    else { return false }
+    for other in windows {
+      guard valid() else { return false }
+      if !CFEqual(other, focused), other.rect == frame { return false }
+    }
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.035)
+    func hit() -> AXUIElement? {
+      var element: AXUIElement?
+      guard
+        AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element)
+          == .success
+      else { return nil }
+      return element
+    }
+    var pid: pid_t = 0
+    guard let control = hit(), AXUIElementGetPid(control, &pid) == .success, pid == owner,
+      let window = control.child(kAXWindowAttribute), CFEqual(window, focused),
+      let role = control.value(kAXRoleAttribute) as? String,
+      [
+        kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole,
+        kAXDisclosureTriangleRole,
+      ].contains(role),
+      control.value(kAXEnabledAttribute) as? Bool == true,
+      control.rect?.contains(point) == true, let fresh = hit(), CFEqual(fresh, control),
+      let current = app.child(kAXFocusedWindowAttribute), CFEqual(current, focused),
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == owner, valid()
+    else { return false }
+    return AXUIElementPerformAction(control, kAXPressAction as CFString) == .success
+  }
+}

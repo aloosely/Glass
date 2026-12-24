@@ -111,6 +111,7 @@ public final class Link {
     received = { _ in }
     closed = {}
   }
+  public func sendSound(_ frame: SoundFrame) { if pending < 6 { write(.sound(frame)) } }
   public func send(_ m: Message) { write(.message(m)) }
   public func write(_ packet: Packet, completion: (() -> Void)? = nil) {
     guard !finished else { return }

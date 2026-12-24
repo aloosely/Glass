@@ -16,6 +16,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   private var origin = CGPoint.zero
   private var startTime: TimeInterval = 0
   private var held = false
+  private var drawing = false
   private var right = false
   private var scrolling = false
   private var title: UUID?
@@ -133,6 +134,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     motion = nil
     touch = nil
     held = false
+    drawing = false
     keys.reset()
     repeatTimer?.invalidate()
     repeatTimer = nil
@@ -371,6 +373,13 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     title = nil
     resize = false
     velocity = .zero
+    drawing =
+      t.type == .pencil && client.controls.pencilPressure == true && client.display?.stylus == true
+    if drawing {
+      held = true
+      sendPen(t, .down)
+      return
+    }
     if t.type != .direct {
       press()
       return
@@ -379,6 +388,23 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     if let r = client.context.frame, let id = client.context.window {
       if r.contains(p), p.y - r.minY < 32 { title = id }
       resize = r.insetBy(dx: -6, dy: -6).contains(p) && !r.insetBy(dx: 6, dy: 6).contains(p)
+    }
+  }
+  private func sendPen(_ t: UITouch, _ phase: ButtonPhase) {
+    let p = t.preciseLocation(in: self)
+    let sample = PenSample(
+      force: Double(t.force), maximum: max(1, Double(t.maximumPossibleForce)),
+      altitude: Double(t.altitudeAngle), azimuth: Double(t.azimuthAngle(in: self)),
+      roll: Double(t.rollAngle))
+    guard let sample else {
+      client.release()
+      return
+    }
+    if let remote = map?.remote(p) {
+      last = p
+      client.send(.pen(remote, phase, sample))
+    } else if phase == .up {
+      client.send(.pen(map?.remote(last) ?? origin, phase, sample))
     }
   }
   private func press() {
@@ -391,6 +417,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     if t.type == .pencil {
       pointer.center = p
       pointer.isHidden = false
+      if drawing {
+        let samples = event?.coalescedTouches(for: t) ?? [t]
+        for sample in samples.suffix(6) where drawing { sendPen(sample, .move) }
+        return
+      }
     }
     if tracking {
       if !movedPointer {
@@ -433,6 +464,19 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     pointer.isHidden = true
     let p = t.preciseLocation(in: self)
     let dt = t.timestamp - startTime
+    if client.pressControls, client.display?.window != nil {
+      held = false
+      if dt < 0.45 && hypot(p.x - start.x, p.y - start.y) < 6 && !scrolling && !right {
+        client.pressWindowControl(origin)
+      }
+      return
+    }
+    if drawing {
+      sendPen(t, .up)
+      drawing = false
+      held = false
+      return
+    }
     if tracking {
       tracking = false
       showCursor()
