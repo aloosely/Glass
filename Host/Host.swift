@@ -110,6 +110,7 @@ final class Host: ObservableObject {
   private var run = UUID()
   private var timing = StageRecorder()
   private var detailed = false
+  private var streamingActivity: NSObjectProtocol?
   private var streamSequence = 0
   private var encodeTime = Timings(), ackTime = Timings(), axTime = Timings()
   private var modern = false, negotiating = false, wideColor = false
@@ -397,6 +398,11 @@ final class Host: ObservableObject {
         return
       }
       sharing = true
+      streamingActivity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: "Send live video and interactive input")
+      // Stop advertising while the only trusted seat is in use.
+      listener?.service = nil
       status = "Sharing with iPad"
       lastEcho = now
       run = UUID()
@@ -444,6 +450,7 @@ final class Host: ObservableObject {
       }
       if now - lastReport >= 1 {
         var entry = SessionLog.Entry(run: run)
+        link?.sampleTransport()
         var detail = timing.drain()
         detail.intervalMS = Int((now - lastReport) * 1000)
         detail.stream = streamSequence
@@ -615,6 +622,7 @@ final class Host: ObservableObject {
       inputTime.add(seconds: applied - began)
       if modern, case .inputSample(_, _, _, let token) = msg {
         if detailed { link?.send(.inputApplied(id, token)) }
+        if token >= MotionPacer.marker { return }
         let requested = now
         capture?.fence { [weak self] next in
           let fenced = ProcessInfo.processInfo.systemUptime
@@ -845,6 +853,8 @@ final class Host: ObservableObject {
         announced.stylus = canControl
         announced.directTyping = canControl
         announced.diagnostics = true
+        announced.mediaReports = true
+        announced.motionReceipts = detailed
         announced.lowLatency = modern
         announced.pacing = true
         announced.wideColor = wideColor
@@ -928,6 +938,7 @@ final class Host: ObservableObject {
             trace.record(.captureWait, m.wait)
             trace.record(.encode, m.encode)
             trace.detail.lastFrame = m.number
+            trace.detail.maxAgeMS = Int(m.ageLimit * 1000)
             trace.detail.maxOutstanding = max(trace.detail.maxOutstanding, m.outstanding)
             trace.detail.maxBytes = max(trace.detail.maxBytes, m.pendingBytes)
             trace.detail.localBlocked += m.local
@@ -938,6 +949,9 @@ final class Host: ObservableObject {
             self.replaced += m.skipped
           }
         }
+        // A pending diagnostic row must never attribute the previous
+        // stream's frame numbers to this one.
+        timing.detail.spacing = nil
         streamSequence += 1
         announced.sequence = streamSequence
         log.note(.stream, run: run)
@@ -982,7 +996,14 @@ final class Host: ObservableObject {
     capture = nil
   }
   private func cleanup() {
-    if sharing { log.note(.disconnected, run: run) }
+    if sharing {
+      log.note(.disconnected, run: run)
+      if !locked && !paused { listener?.service = .init(name: name, type: NetworkPolicy.service) }
+    }
+    if let activity = streamingActivity {
+      ProcessInfo.processInfo.endActivity(activity)
+      streamingActivity = nil
+    }
     modern = false
     negotiating = false
     inputTime = Timings()

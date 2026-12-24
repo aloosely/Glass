@@ -8,6 +8,8 @@ final class SessionTests: XCTestCase {
     for route in Route.allCases {
       for params in [NWParameters.tcp, NetworkPolicy.parameters(NetworkPolicy.key())] {
         route.apply(to: params)
+        XCTAssertEqual(params.includePeerToPeer, route == .wifi)
+        route.apply(to: params, widen: true)
         XCTAssertEqual(params.includePeerToPeer, route == .automatic || route == .wifi)
         XCTAssertTrue(params.prohibitedInterfaceTypes?.contains(.cellular) == true)
         if route == .wired { XCTAssertEqual(params.requiredInterfaceType, .wiredEthernet) }

@@ -98,6 +98,15 @@ public struct VideoRecovery {
 // When either runs out, Capture only replaces its single unencoded sample.
 public struct FlightWindow {
   private let limit: Int
+  private let interval: Double
+  private var transitFloor: Double?
+  private var observations = 0
+  // A measured round trip includes hardware encode and decode. Allow two
+  // more display intervals of jitter, retaining the old ceiling on slow links.
+  public var ageLimit: Double {
+    guard observations >= 4, let transitFloor else { return 0.110 }
+    return min(0.110, max(0.045, transitFloor + 2 * interval))
+  }
   public var rate: Int
   public private(set) var submitted: UInt64 = 0
   private var outstanding = [UInt64: Int]()
@@ -106,6 +115,7 @@ public struct FlightWindow {
 
   public init(fps: Int, rate: Int) {
     self.rate = rate
+    interval = 1 / Double(max(30, fps))
     limit = min(16, max(4, Int(ceil(Double(fps) * 0.16))))
   }
   public enum Block { case local, remote, bytes, age }
@@ -118,7 +128,7 @@ public struct FlightWindow {
     if bytes >= max(160 * 1024, rate / 8 / 10) { return .bytes }
     // Saturated paths can carry many very small frames. A time limit catches
     // this even when the byte limit is not reached. Issued frames stay ordered.
-    if let oldest = issued.values.min(), time - oldest >= 0.110 { return .age }
+    if let oldest = issued.values.min(), time - oldest >= ageLimit { return .age }
     return nil
   }
   public mutating func submit(at time: Double = ProcessInfo.processInfo.systemUptime) -> UInt64? {
@@ -133,8 +143,14 @@ public struct FlightWindow {
     if outstanding[n] != nil { outstanding[n] = bytes }
   }
   public mutating func sent(_ n: UInt64) { local.remove(n) }
-  public mutating func ack(_ n: UInt64) {
-    guard outstanding[n] != nil else { return }
+  public mutating func ack(_ n: UInt64, at time: Double = ProcessInfo.processInfo.systemUptime) {
+    guard let start = issued[n] else { return }
+    // The first acknowledgement includes the UI and decoder cold start.
+    if n > 1, time.isFinite, time >= start {
+      let transit = time - start
+      transitFloor = min(transit, (transitFloor ?? transit) + 0.00025)
+      observations += 1
+    }
     outstanding = outstanding.filter { $0.key > n }
     issued = issued.filter { $0.key > n }
     local = local.filter { $0 > n }

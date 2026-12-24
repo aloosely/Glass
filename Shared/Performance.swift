@@ -190,7 +190,28 @@ public struct StageSummary: Codable, Equatable {
   public let stage: Stage
   public let n, medianUS, p95US, maxUS: Int
 }
+// Independent samples on each socket. No addresses or interface identifiers.
+public struct TransportSample: Codable, Equatable {
+  public let sentPackets, receivedPackets, sentBytes, resentBytes, duplicateBytes,
+    reorderedBytes: UInt64
+  public let elapsedMS, minimumUS, smoothedUS, varianceUS: Int
+  public let endMS: Int64
+}
+
+// Pair these local measurements by stream and frame number. Subtracting the
+// two spacings removes clock offset, even when host and tablet clocks differ.
+public struct FrameSpacing: Codable, Equatable {
+  public let frame: UInt64
+  public let gapUS, bytes, processingUS: Int
+}
+
 public struct Detail: Codable, Equatable {
+  public var controlTCP: TransportSample?
+  public var mediaTCP: TransportSample?
+  public var spacing: [FrameSpacing]?
+  public var staleDraws: Int?
+  public var maxAgeMS: Int?
+  public var motionThrottled: Int?
   public var build: Int?
   public var intervalMS: Int?
   public var stream: Int?
@@ -217,6 +238,18 @@ public final class StageRecorder {
   private var samples: [Stage: [Int]] = [:]
   public var detail = Detail()
   public init() {}
+  public func frame(_ number: UInt64, gap: Double, bytes: Int, processing: Double) {
+    guard gap.isFinite, gap >= 0, processing.isFinite, processing >= 0, bytes > 0 else { return }
+    guard (detail.spacing?.count ?? 0) < 144 else {
+      detail.samplesCapped += 1
+      return
+    }
+    if detail.spacing == nil { detail.spacing = [] }
+    detail.spacing?.append(
+      FrameSpacing(
+        frame: number, gapUS: Int(min(gap, 60) * 1e6),
+        bytes: bytes, processingUS: Int(min(processing, 60) * 1e6)))
+  }
   public func record(_ stage: Stage, _ seconds: Double) {
     guard seconds.isFinite, seconds >= 0 else { return }
     if (samples[stage]?.count ?? 0) >= 512 {

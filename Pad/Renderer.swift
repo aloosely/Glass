@@ -179,7 +179,7 @@ struct Desktop: UIViewRepresentable {
       isPaused = true
       enableSetNeedsDisplay = false
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let pass = VideoPass(device: gpu)
+        let pass = VideoPass.prepared
         DispatchQueue.main.async {
           self?.videoPass = pass
           if pass != nil { self?.invalidateImage() }

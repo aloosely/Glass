@@ -100,3 +100,72 @@ final class PacingTests: XCTestCase {
     else { return XCTFail() }
   }
 }
+
+extension PacingTests {
+  func testMeasuredWindowLimitsBacklogWithoutThrottlingHealthyLinks() throws {
+    for transit in [0.024, 0.09] {
+      var window = FlightWindow(fps: 60, rate: 20_000_000)
+      for i in 0..<8 {
+        let t = Double(i)
+        let n = try XCTUnwrap(window.submit(at: t))
+        window.sent(n)
+        window.ack(n, at: t + (i == 0 ? 0.5 : transit))
+      }
+      let n = try XCTUnwrap(window.submit(at: 10))
+      window.sent(n)
+      XCTAssertEqual(window.blocked(at: 10.065), transit < 0.06 ? .age : nil)
+      XCTAssertEqual(window.blocked(at: 10.111), .age)
+      window.ack(n, at: 10.43)
+      XCTAssertNil(window.blocked(at: 10.43))
+      XCTAssertLessThanOrEqual(window.ageLimit, 0.110)
+    }
+  }
+
+  func testDelayedMotionKeepsLatestThenResumesOnReceipt() throws {
+    var p = MotionPacer()
+    XCTAssertNil(p.sent(now: 0))
+    let first = try XCTUnwrap(p.sent(now: 0.008))
+    XCTAssertNil(p.sent(now: 0.016))
+    let last = try XCTUnwrap(p.sent(now: 0.024))
+    p.accept(2)
+    p.accept(last + 2)
+    XCTAssertGreaterThan(p.wait(now: 0.03), 0)
+    XCTAssertEqual(p.wait(now: 0.08), 0)
+    p.accept(first)
+    XCTAssertEqual(p.wait(now: 0.03), 0)
+    p.accept(last)
+    p.accept(first)
+    XCTAssertEqual(p.wait(now: 0.04), 0)
+  }
+
+  func testBoundedFrameSpacingSurvivesWireFormat() throws {
+    let t = StageRecorder()
+    for i in 1...200 {
+      t.frame(UInt64(i), gap: 0.1, bytes: 230000, processing: 0.003)
+    }
+    for stage in Stage.allCases { t.record(stage, 0.005) }
+    var sample = PerformanceSample()
+    sample.detail = t.drain()
+    XCTAssertEqual(sample.detail?.spacing?.count, 144)
+    XCTAssertEqual(sample.detail?.spacing?.last?.gapUS, 100000)
+    XCTAssertEqual(sample.detail?.samplesCapped, 56)
+    XCTAssertNil(t.drain().spacing)
+    let encoded = try Packet.message(.performance(UUID(), sample)).encoded()
+    XCTAssertLessThan(encoded.count, 24576)
+    guard case .message(.performance(_, let copy)) = try Packet.decode(encoded.dropFirst(4))
+    else { return XCTFail() }
+    XCTAssertEqual(copy, sample)
+  }
+}
+
+extension PacingTests {
+  func testCatchUpSkipsOnlySupersededPictures() {
+    var f = PresentationFilter()
+    XCTAssertTrue(f.shouldShow(1, newest: 4, now: 0, fps: 60))
+    XCTAssertFalse(f.shouldShow(2, newest: 4, now: 0.003, fps: 60))
+    XCTAssertFalse(f.shouldShow(3, newest: 4, now: 0.005, fps: 60))
+    XCTAssertTrue(f.shouldShow(4, newest: 4, now: 0.006, fps: 60))
+    XCTAssertTrue(f.shouldShow(5, newest: 9, now: 0.025, fps: 60))
+    XCTAssertTrue(f.shouldShow(9, newest: 9, now: 0.026, fps: 60))
+  }
+}

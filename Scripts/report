@@ -188,10 +188,50 @@ for label, source in [("Mac", host), ("iPad", ipad)]:
         print(f"{k:27} {n:7} {a:9.3f} {b:9.3f} {peak:9.3f}")
     for fn, keys in [(max, ("maxOutstanding", "maxBytes", "maxPending")),
                      (sum, ("localBlocked","remoteBlocked","bytesBlocked","presented","gpuBusy",
-                            "ageBlocked","rateCuts","rateRecoveries","motionMerged","framesMerged",
+                            "ageBlocked","rateCuts","rateRecoveries","motionMerged","framesMerged","motionThrottled","staleDraws",
                             "metalFrames","fallbackFrames","drawableMiss","gpuErrors","probes","noReceipt","noFrame","samplesCapped"))]:
         counts = [(k, fn(numeric(detail(r), k, 0) for r in detailed)) for k in keys]
         print("  ".join(f"{k}={v}" for k, v in counts if v))
+
+    for key, lane in (("controlTCP", "primary"), ("mediaTCP", "media")):
+        samples = [detail(r)[key] for r in detailed if isinstance(detail(r).get(key), dict)]
+        if not samples:
+            continue
+        def count(name):
+            return sum(numeric(sample, name, 0) for sample in samples)
+        peak = max(numeric(sample, "smoothedUS", 0) for sample in samples)
+        print(f"{label} {lane} TCP · {len(samples)} reports · {count('sentPackets')} packets sent · "
+              f"{count('resentBytes')} retransmitted bytes · {count('reorderedBytes')} out-of-order bytes · "
+              f"{count('duplicateBytes')} duplicate bytes · max smoothed RTT {peak/1000:.2f} ms")
+
+
+def spacing(records):
+    for row in records:
+        block = detail(row)
+        seq, frames = numeric(block, "stream"), block.get("spacing")
+        if seq is None or not isinstance(frames, list):
+            continue
+        for f in frames:
+            if isinstance(f, dict) and all(numeric(f, k) is not None
+                                          for k in ("frame", "gapUS", "bytes", "processingUS")):
+                if f["frame"] > 1 and f["gapUS"] > 0:
+                    yield (seq, f["frame"]), f
+
+
+sent = dict(spacing(host))
+paired = []
+for pair, rx in spacing(ipad):
+    tx = sent.get(pair)
+    if tx and rx["bytes"] == tx["bytes"]:
+        paired.append(((rx["gapUS"]-tx["gapUS"])/1000, *pair, tx["gapUS"]/1000,
+                       rx["gapUS"]/1000, rx["processingUS"]/1000, rx["bytes"]))
+if paired:
+    print(f"\n{len(paired)} matched frame intervals · "
+          f"{sum(x[0]>=33 for x in paired)} expanded by at least 33 ms between send and parse")
+    print("Gap growth includes transport, OS scheduling and packet assembly. It is not one-way latency.")
+    print(" Growth   Stream   Frame    Send gap   Arrival gap   Body read    Bytes")
+    for delta, seq, n, before, after, body, size in sorted(paired, reverse=True)[:20 if args.timeline else 5]:
+        print(f"{delta:7.2f} {seq:8} {n:7} {before:11.2f} {after:13.2f} {body:11.2f} {size:8}")
 
 if args.timeline:
     print("\nSeconds since first log entry. Rows use Mac receipt time for relayed iPad reports.")

@@ -89,12 +89,15 @@ final class LatencyTests: XCTestCase {
       let id = UUID()
       let frame = expectation(description: "stream before frame")
       let reply = expectation(description: "input reply through primary")
+      let report = expectation(description: "diagnostics on negotiated lane")
+      let metrics = StageRecorder()
       let payload = Data(repeating: 17, count: 750_000)
       let display = Display(1, "Test", CGRect(x: 0, y: 0, width: 480, height: 320))
       var announced = false
       server.newConnectionHandler = { c in
         let channel = Link(c)
         peer = channel
+        channel.timing = metrics
         channel.received = { packet in
           switch packet {
           case .message(.hello(_, _, _, _, true, _, _)):
@@ -103,6 +106,12 @@ final class LatencyTests: XCTestCase {
               channel.send(.stream(id, display, [display], .hevc, 480, 320, true))
               channel.write(.video(VideoFrame(id, 1, [], payload)))
             }
+          case .message(.performance(let stream, let sample)):
+            XCTAssertEqual(stream, id)
+            XCTAssertEqual(sample.received, 1)
+            XCTAssertEqual(metrics.detail.spacing?.first?.bytes, payload.count)
+            channel.sampleTransport()
+            report.fulfill()
           case .message(.inputSample(let stream, _, .tap(_, false, 1), 23)):
             XCTAssertEqual(stream, id)
             channel.send(.inputReceipt(id, 23, 2))
@@ -132,6 +141,9 @@ final class LatencyTests: XCTestCase {
           case .video(let f):
             XCTAssertTrue(announced)
             XCTAssertEqual(f.bytes, payload)
+            var sample = PerformanceSample()
+            sample.received = 1
+            channel.sendReport(id, sample, viaMedia: join)
             frame.fulfill()
           case .message(.inputReceipt(_, 23, 2)): reply.fulfill()
           default: XCTFail()
@@ -140,7 +152,14 @@ final class LatencyTests: XCTestCase {
         channel.start()
       }
       server.start(queue: .main)
-      wait(for: [frame, reply], timeout: 8)
+      wait(for: [frame, reply, report], timeout: 8)
+      let tcp = expectation(description: "asynchronous TCP sample")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        XCTAssertNotNil(metrics.detail.controlTCP)
+        XCTAssertEqual(metrics.detail.mediaTCP != nil, join)
+        tcp.fulfill()
+      }
+      wait(for: [tcp], timeout: 3)
       client?.close()
       peer?.close()
       server.cancel()

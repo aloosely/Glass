@@ -35,6 +35,10 @@ def assets(base, package=ipa):
     item = dict(version=info["CFBundleShortVersionString"], buildVersion=info["CFBundleVersion"],
                 date=date, size=len(binary), minOSVersion=info["MinimumOSVersion"],
                 downloadURL=base + "/Glass.ipa", sha256=hashlib.sha256(binary).hexdigest())
+    if item["version"] == "0.7.0":
+        item["localizedDescription"] = ("Use Glass Host 0.7.0. Local network discovery first, "
+                                        "adaptive frame queues, faster catch-up after pauses, "
+                                        "pointer pacing and detailed TCP and video timing.")
     if item["version"] == "0.6.0":
         item["localizedDescription"] = ("Install Glass Host 0.6.0 for write-aware video pacing. "
                                         "New Responsive mode, adaptive sharpening, single-pass Metal "

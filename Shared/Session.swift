@@ -7,8 +7,10 @@ public enum Route: String, CaseIterable {
   case wifi = "Wi-Fi only"
   case wired = "Ethernet only"
 
-  public func apply(to parameters: NWParameters) {
-    parameters.includePeerToPeer = self == .automatic || self == .wifi
+  public func apply(to parameters: NWParameters, widen: Bool = false) {
+    // Automatic first searches infrastructure. Client widens the search
+    // only if Bonjour finds no Macs. Wi-Fi only also allows direct links.
+    parameters.includePeerToPeer = self == .wifi || (self == .automatic && widen)
     parameters.prohibitedInterfaceTypes = [.cellular]
     switch self {
     case .wifi: parameters.requiredInterfaceType = .wifi

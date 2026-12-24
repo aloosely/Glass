@@ -91,12 +91,60 @@ public final class Link {
   private var clientPending = false
   public private(set) var split = false
   private let connection: NWConnection
-  private let reader = DispatchQueue(label: "glass.receive", qos: .userInitiated)
+  private let reader = DispatchQueue(label: "glass.receive", qos: .userInteractive)
   // Access these three properties only on reader.
+  private var lastFrame: (UUID, UInt64, Double)?
+  private var bodyStart = 0.0
+  private func spacing(_ packet: Packet, at time: Double, processing: Double) {
+    guard case .video(let f) = packet else { return }
+    let n = f.number
+    let bytes = f.bytes.count
+    let gap = lastFrame.map { $0.0 == f.stream && $0.1 &+ 1 == n ? time - $0.2 : 0 } ?? 0
+    lastFrame = (f.stream, n, time)
+    DispatchQueue.main.async { [weak self] in
+      self?.timing?.frame(n, gap: gap, bytes: bytes, processing: processing)
+    }
+  }
   private var stopped = false
   private var deliveries = 0
   private var queuedBytes = 0
   private var atCapacity: Bool { deliveries >= 8 || queuedBytes >= Packet.limit }
+
+  private var transfer: NWConnection.PendingDataTransferReport?
+  private var collecting = false
+  // Rotate in the background. The next diagnostic interval picks up each
+  // completed report with its own end timestamp, without blocking input.
+  public func sampleTransport() {
+    rotateReport(media: false)
+    if split { side?.rotateReport(media: true) }
+  }
+  private func rotateReport(media: Bool) {
+    guard !finished, !collecting, let timing else { return }
+    let prior = transfer
+    transfer = connection.startDataTransferReport()
+    guard let prior else { return }
+    collecting = true
+    prior.collect(queue: reader) { [weak self] report in
+      let p = report.aggregatePathReport
+      func us(_ seconds: Double) -> Int {
+        seconds.isFinite && seconds > 0 ? Int(min(60, seconds) * 1e6) : 0
+      }
+      let sample = TransportSample(
+        sentPackets: p.sentIPPacketCount,
+        receivedPackets: p.receivedIPPacketCount, sentBytes: p.sentTransportByteCount,
+        resentBytes: p.retransmittedTransportByteCount,
+        duplicateBytes: p.receivedTransportDuplicateByteCount,
+        reorderedBytes: p.receivedTransportOutOfOrderByteCount,
+        elapsedMS: us(report.duration) / 1000, minimumUS: us(p.transportMinimumRTT),
+        smoothedUS: us(p.transportSmoothedRTT), varianceUS: us(p.transportRTTVariance),
+        endMS: Int64(Date().timeIntervalSince1970 * 1000))
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !self.finished else { return }
+        self.collecting = false
+        if media { timing.detail.mediaTCP = sample } else { timing.detail.controlTCP = sample }
+      }
+    }
+  }
 
   private var finished = false
   private var pending = 0
@@ -106,7 +154,11 @@ public final class Link {
       guard let self, !self.stopped else { return }
       switch state {
       case .ready:
-        DispatchQueue.main.async { [weak self] in self?.ready() }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, !self.finished else { return }
+          if self.timing != nil { self.transfer = self.connection.startDataTransferReport() }
+          self.ready()
+        }
         self.read(4, header: true)
       case .failed, .waiting, .cancelled: self.stopReading()
       default: break
@@ -118,6 +170,7 @@ public final class Link {
     guard !finished else { return }
     finished = true
     establishing = nil
+    transfer = nil
     listener?.cancel()
     listener = nil
     detachSide()
@@ -132,6 +185,12 @@ public final class Link {
     if (split ? side?.pending ?? 6 : pending) < 6 { write(.sound(frame)) }
   }
   public func send(_ m: Message) { write(.message(m)) }
+  public func sendReport(_ id: UUID, _ sample: PerformanceSample, viaMedia: Bool) {
+    // Never queue diagnostics behind a pending file transfer.
+    let output = viaMedia && split ? (side ?? self) : self
+    guard output.pending < 2 else { return }
+    output.send(.performance(id, sample))
+  }
   public func write(_ packet: Packet, completion: (() -> Void)? = nil) {
     guard !finished else { return }
     if split, let side, packet.onMediaConnection {
@@ -154,6 +213,7 @@ public final class Link {
         return
       }
       let sent = ProcessInfo.processInfo.systemUptime
+      self.spacing(packet, at: sent, processing: sent - queued)
       self.connection.send(
         content: d,
         completion: .contentProcessed { [weak self] error in
@@ -192,11 +252,13 @@ public final class Link {
           self.stopReading()
           return
         }
+        self.bodyStart = ProcessInfo.processInfo.systemUptime
         self.read(length, header: false)
       } else if let packet = try? Packet.decode(data) {
         self.deliveries += 1
         self.queuedBytes += n
         let parsed = ProcessInfo.processInfo.systemUptime
+        self.spacing(packet, at: parsed, processing: parsed - self.bodyStart)
         DispatchQueue.main.async { [weak self] in
           guard let self, !self.finished else { return }
           self.timing?.record(
@@ -281,6 +343,8 @@ extension Link {
             return
           }
           self.finishOffer(true)
+        } else if case .message(.performance) = packet {
+          self.received(packet)
         } else if case .message(.file) = packet {
           self.received(packet)
         } else {
@@ -310,13 +374,14 @@ extension Link {
     start()
   }
 
-  public func joinMedia(_ ticket: UUID, port: UInt16, key: Data, route: Route) {
+  public func joinMedia(_ ticket: UUID, port: UInt16, key: Data, route: Route, widen: Bool = false)
+  {
     guard !finished, side == nil, key.count == 32, port > 0,
       let port = NWEndpoint.Port(rawValue: port),
       case .hostPort(let host, _) = connection.currentPath?.remoteEndpoint ?? connection.endpoint
     else { return }
     let params = NetworkPolicy.parameters(key)
-    route.apply(to: params)
+    route.apply(to: params, widen: widen)
     params.serviceClass = .interactiveVideo
     let child = Link(NWConnection(host: host, port: port, using: params))
     child.timing = timing

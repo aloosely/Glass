@@ -73,6 +73,7 @@ final class Client: ObservableObject {
     sample.visibleP95 = visibleTime.sampledP95()
     probe.expire(now: time)
     probe.report(to: &sample)
+    link?.sampleTransport()
     var detail = timing.drain()
     detail.intervalMS = sample.elapsedMS
     detail.stream = display?.sequence
@@ -88,7 +89,7 @@ final class Client: ObservableObject {
     entry.ipad = sample
     log.write(entry)
     if display?.diagnostics == true, controls.sendDiagnostics != false {
-      link?.send(.performance(stream, sample))
+      link?.sendReport(stream, sample, viaMedia: display?.mediaReports == true)
     }
     let fps = rendered.report(seconds: span)
     let next =
@@ -193,6 +194,7 @@ final class Client: ObservableObject {
   private var started: Double = 0
   private var dimensions = ""
   private var first: (CVPixelBuffer, UInt64)?
+  private var catchUp = PresentationFilter()
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   private let identity: UUID
   init() {
@@ -237,11 +239,19 @@ final class Client: ObservableObject {
     self.timer = timer
     RunLoop.main.add(timer, forMode: .common)
   }
-  func browse() {
+  private var widenedSearch = false
+  private var sessionWide = false
+  private func pauseDiscovery() {
+    browser?.cancel()
+    browser = nil
+  }
+  func browse(widen: Bool = false) {
+    guard target == nil || !accepted else { return }
+    widenedSearch = widen
     browser?.cancel()
     macs = []
     let params = NWParameters.tcp
-    route.apply(to: params)
+    route.apply(to: params, widen: widen)
     let b = NWBrowser(for: .bonjour(type: NetworkPolicy.service, domain: "local."), using: params)
     browser = b
     b.browseResultsChangedHandler = { [weak self, weak b] results, _ in
@@ -265,11 +275,19 @@ final class Client: ObservableObject {
       guard let self, self.browser === b, self.target == nil else { return }
       switch state {
       case .waiting, .failed: self.status = "Check Local Network access in Settings."
-      case .ready: self.status = ""
+      case .ready: break
       default: break
       }
     }
     b.start(queue: .main)
+    if route == .automatic && !widen {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak b] in
+        guard let self, let b, self.browser === b, self.macs.isEmpty, self.target == nil else {
+          return
+        }
+        self.browse(widen: true)
+      }
+    }
   }
   func forget(_ id: String) {
     if target?.id == id { disconnect() }
@@ -338,9 +356,15 @@ final class Client: ObservableObject {
     target = mac
     status = attempts == 0 ? "Connecting…" : "Reconnecting…"
     heartbeat = now
+    #if !targetEnvironment(simulator)
+      VideoPass.warmUp()
+    #endif
     let replacement = pair ? NetworkPolicy.key() : nil
     let params = NetworkPolicy.parameters(secret)
-    route.apply(to: params)
+    if attempts == 0 {
+      sessionWide = widenedSearch
+    }
+    route.apply(to: params, widen: sessionWide)
     let l = GlassCore.Link(connection ?? NWConnection(to: mac.endpoint, using: params))
     link = l
     timing = StageRecorder()
@@ -371,6 +395,7 @@ final class Client: ObservableObject {
           self.run = UUID()
           self.log.note(.connected, run: self.run)
           self.accepted = true
+          self.pauseDiscovery()
           self.key = replacement ?? secret
           self.status = "Waiting for the desktop…"
         } catch { self.disconnect("Couldn’t save pairing. Forget iPad on the Mac and pair again.") }
@@ -404,6 +429,7 @@ final class Client: ObservableObject {
         return
       }
       self.attempts += 1
+      self.browse(widen: self.sessionWide)
       self.status = "Reconnecting…"
       let token = self.generation
       DispatchQueue.main.asyncAfter(deadline: .now() + Double(min(self.attempts, 3))) {
@@ -418,10 +444,19 @@ final class Client: ObservableObject {
     switch packet {
     case .message(.mediaOffer(let ticket, let port, let key)):
       guard !usb, stream == nil else { return }
-      link?.joinMedia(ticket, port: port, key: key, route: route)
+      link?.joinMedia(ticket, port: port, key: key, route: route, widen: sessionWide)
     case .message(.inputApplied(let id, let token)):
       guard id == stream else { return }
-      probe.didApply(token, now: now)
+      if token >= MotionPacer.marker {
+        pacer.accept(token)
+        if pacer.wait(now: now) == 0 {
+          motionTask?.cancel()
+          motionTask = nil
+          scheduleMotion()
+        }
+      } else {
+        probe.didApply(token, now: now)
+      }
     case .message(.inputReceipt(let id, let token, let next)):
       guard id == stream else { return }
       probe.receipt(token, fence: next, now: now)
@@ -562,13 +597,25 @@ final class Client: ObservableObject {
               self.decodeTime.add(seconds: done - start)
               self.readyTime.add(seconds: self.now - receipt)
               self.count += 1
+              // Keep every decoder reference and receipt, but avoid
+              // filling the display queue with old frames after a pause.
+              if self.presented { self.link?.send(.ack(frame.stream, frame.number)) }
+              guard
+                self.catchUp.shouldShow(
+                  frame.number, newest: self.lastFrame,
+                  now: self.now, fps: self.display?.profile?.frameRate ?? 60)
+              else {
+                self.arrived[frame.number] = nil
+                self.receivedAt[frame.number] = nil
+                self.timing.detail.staleDraws = (self.timing.detail.staleDraws ?? 0) + 1
+                return
+              }
               if let paint = self.paint {
                 paint(image, frame.number)
               } else {
                 self.first = (image, frame.number)
                 if !self.hasImage { self.hasImage = true }
               }
-              if self.presented { self.link?.send(.ack(frame.stream, frame.number)) }
             }
           }
         } catch {
@@ -620,9 +667,30 @@ final class Client: ObservableObject {
     link?.send(.ack(id, n))
   }
   private var motion = MotionBuffer()
-  private var motionScheduled = false
+  private var pacer = MotionPacer()
+  private var motionTask: DispatchWorkItem?
+  private func scheduleMotion() {
+    guard motion.pending != nil, let stream else { return }
+    let time = now
+    let credit = pacer.wait(now: time)
+    let delay = max(credit, 1.0 / 120 - (time - lastMotion))
+    if delay <= 0 {
+      flushMotion()
+    } else if motionTask == nil {
+      if credit > 0 { timing.detail.motionThrottled = (timing.detail.motionThrottled ?? 0) + 1 }
+      let task = DispatchWorkItem { [weak self] in
+        guard let self, self.stream == stream else { return }
+        self.motionTask = nil
+        self.scheduleMotion()
+      }
+      motionTask = task
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+    }
+  }
   private var lastMotion = -Double.infinity
   private func flushMotion() {
+    motionTask?.cancel()
+    motionTask = nil
     if let event = motion.take() {
       lastMotion = now
       _ = transmit(event)
@@ -630,7 +698,7 @@ final class Client: ObservableObject {
   }
   @discardableResult
   func send(_ event: GlassCore.Input) -> Bool {
-    guard presented, control, let stream, stamp > 0, now - heartbeat < 0.75 else {
+    guard presented, control, stream != nil, stamp > 0, now - heartbeat < 0.75 else {
       _ = motion.take()
       return false
     }
@@ -641,21 +709,17 @@ final class Client: ObservableObject {
       } else if hadPending {
         timing.detail.motionMerged = (timing.detail.motionMerged ?? 0) + 1
       }
-      let delay = 1.0 / 120 - (now - lastMotion)
-      if delay <= 0 {
-        flushMotion()
-      } else if !motionScheduled {
-        motionScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-          guard let self, self.stream == stream else { return }
-          self.motionScheduled = false
-          self.flushMotion()
-        }
-      }
+      scheduleMotion()
       return true
     }
     // Never defer keyboard, pen or button transitions behind a motion timer.
-    if case .release = event { _ = motion.take() } else { flushMotion() }
+    if case .release = event {
+      motionTask?.cancel()
+      motionTask = nil
+      _ = motion.take()
+    } else {
+      flushMotion()
+    }
     return transmit(event)
   }
   private func transmit(_ event: GlassCore.Input) -> Bool {
@@ -665,6 +729,10 @@ final class Client: ObservableObject {
     if case .release = event {
       link.send(.input(stream, stamp, event))
     } else if display?.lowLatency == true, let tag = probe.begin(now: now) {
+      link.send(.inputSample(stream, stamp, event, tag))
+    } else if display?.motionReceipts == true, MotionBuffer.isMotion(event),
+      let tag = pacer.sent(now: now)
+    {
       link.send(.inputSample(stream, stamp, event, tag))
     } else {
       link.send(.input(stream, stamp, event))
@@ -838,8 +906,11 @@ final class Client: ObservableObject {
     receivedAt.removeAll()
     visibleTime = Timings()
     motion = MotionBuffer()
-    motionScheduled = false
+    motionTask?.cancel()
+    motionTask = nil
+    pacer = MotionPacer()
     lastMotion = -Double.infinity
+    catchUp = PresentationFilter()
     lastReceipt = nil
     lastVisible = nil
     _ = timing.drain()
@@ -887,6 +958,7 @@ final class Client: ObservableObject {
     attempts = 0
     soundProblem = false
     accepted = false
+    if browser == nil { browse() }
     status = reason
     old?.write(.message(.end("Disconnected"))) { old?.close() }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { old?.close() }

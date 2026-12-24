@@ -15,9 +15,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let number: UInt64
     let skipped: Int, local: Int, remote: Int, bytes: Int, age: Int, outstanding: Int,
       pendingBytes: Int
-    let gap: Double?, wait: Double, encode: Double, completed: Double
+    let gap: Double?, wait: Double, encode: Double, completed: Double, ageLimit: Double
   }
   private var latestAt = 0.0
+  private var starting = true
   private var gap: Double?
   private var ageBlocks = 0
   private var localBlocks = 0, remoteBlocks = 0, byteBlocks = 0
@@ -46,7 +47,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     c.width = width
     c.height = height
     c.queueDepth = 3
-    c.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
+    // Tolerate small deviations from the nominal refresh period.
+    c.minimumFrameInterval = CMTime(value: 99, timescale: Int32(fps * 100))
     c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     c.colorSpaceName = wideColor ? CGColorSpace.displayP3 : CGColorSpace.sRGB
     c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
@@ -96,12 +98,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     else { return }
     if latest != nil {
       skipped += 1
-      switch flight.blocked {
-      case .local: localBlocks += 1
-      case .remote: remoteBlocks += 1
-      case .bytes: byteBlocks += 1
-      case .age: ageBlocks += 1
-      case nil: break
+      if starting {
+        remoteBlocks += 1
+      } else {
+        switch flight.blocked {
+        case .local: localBlocks += 1
+        case .remote: remoteBlocks += 1
+        case .bytes: byteBlocks += 1
+        case .age: ageBlocks += 1
+        case nil: break
+        }
       }
     }
     let time = ProcessInfo.processInfo.systemUptime
@@ -122,6 +128,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   var measured: ((Measurement) -> Void)?
   func ack(_ n: UInt64) {
     queue.async {
+      if n == 1 { self.starting = false }
       self.flight.ack(n)
       self.pump()
     }
@@ -140,6 +147,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
   }
   private func pump() {
+    // Keep just the freshest unencoded image while the first sync frame
+    // is being displayed. Never discard a compressed reference frame.
+    guard !starting || flight.submitted == 0 else { return }
     guard active, let sample = latest, let image = sample.imageBuffer, let number = flight.submit()
     else { return }
     latest = nil
@@ -169,7 +179,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
               number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
               age: age,
               outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
-              encode: completed - start, completed: completed))
+              encode: completed - start, completed: completed, ageLimit: self.flight.ageLimit))
           self.output(frame)
         }
       }

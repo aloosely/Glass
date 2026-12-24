@@ -37,7 +37,9 @@ public final class Encoder {
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
       kVTCompressionPropertyKey_ExpectedFrameRate: fps,
-      kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
+      // Each new stream already starts with a sync frame. Avoid a large
+      // periodic bandwidth spike every second during continuous motion.
+      kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 4,
       kVTCompressionPropertyKey_AverageBitRate: bitrate,
     ]
     try check(VTSessionSetProperties(value, propertyDictionary: properties as CFDictionary))
@@ -45,6 +47,16 @@ public final class Encoder {
     VTSessionSetProperty(
       value, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
       value: kCFBooleanTrue)
+    // Leave one asynchronous hardware slot so capture does not wait on
+    // encoding. Unsupported optional hints leave the real-time defaults.
+    VTSessionSetProperty(
+      value, key: kVTCompressionPropertyKey_MaxFrameDelayCount,
+      value: NSNumber(value: 1))
+    #if os(macOS)
+      VTSessionSetProperty(
+        value, key: kVTCompressionPropertyKey_SuggestedLookAheadFrameCount,
+        value: NSNumber(value: 0))
+    #endif
     try check(VTCompressionSessionPrepareToEncodeFrames(value))
   }
   deinit { VTCompressionSessionInvalidate(session) }

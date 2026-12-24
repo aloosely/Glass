@@ -105,3 +105,41 @@ public struct MotionBuffer {
     return pending
   }
 }
+
+// Request an input-applied receipt on alternate motion packets. Only motion
+// waits for credit. Button transitions, key events and pen samples bypass it.
+public struct MotionPacer {
+  public static let marker = UInt64(1) << 63
+  private var issued: UInt64 = 0
+  private var delivered: UInt64 = 0
+  private var last = -Double.infinity
+  public init() {}
+  public mutating func sent(now: Double) -> UInt64? {
+    issued += 1
+    last = now
+    return issued.isMultiple(of: 2) ? (Self.marker | issued) : nil
+  }
+  public mutating func accept(_ token: UInt64) {
+    let n = token & ~Self.marker
+    guard token >= Self.marker, n <= issued, n.isMultiple(of: 2) else { return }
+    delivered = max(delivered, n)
+  }
+  public func wait(now: Double) -> Double {
+    guard issued - delivered >= 4 else { return 0 }
+    return max(0, 0.05 - (now - last))
+  }
+}
+
+// During a burst permit at most one intermediate picture per refresh.
+// The first image and the newest decoded image are never withheld.
+public struct PresentationFilter {
+  private var last = -Double.infinity
+  public init() {}
+  public mutating func shouldShow(_ frame: UInt64, newest: UInt64, now: Double, fps: Int) -> Bool {
+    guard frame == 1 || frame >= newest || now - last >= 1 / Double(max(30, fps)) else {
+      return false
+    }
+    last = now
+    return true
+  }
+}

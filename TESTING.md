@@ -151,3 +151,21 @@ xcrun swiftc -O -swift-version 5 -parse-as-library -I "$d" "$d/GlassCore.o" Rese
 ```
 
 For live validation, select Responsive and compare the same scrolling, typing and window drag with Adaptive and Retina. Compare Wi-Fi with a wired path where available. Review actual presentation intervals, sustained motion, input replies, time to next eligible frame, merged frames, rate cuts, recovery steps and fallback counts. A comparison with Sidecar needs the same workload and a separate external measurement of physical input to display.
+
+## 0.7.0 delivery and pacing
+
+All 73 tests passed. The two-connection test verifies diagnostic return traffic and separate TCP samples as well as the single-connection fallback. Other coverage includes motion receipts, delayed acknowledgements, stale render suppression, discovery policy and bounded frame timing records. The four-stream window fixture, USB protocol fixture and Metal color chart passed on the Mac. The iPad device package passed the local AltStore check.
+
+The 2420 × 1566 HEVC pacing probe submitted synthetic alternating images at a target of 60 Hz over two loopback TLS connections. It withheld decode acknowledgements for 100 and 430 ms. The run decoded 389 changing images over 420 timer ticks. Admission stopped on 31 ticks and peaked at four outstanding frames. Median submission through decode was 13.5 ms and p95 was 14.7 ms. This excludes desktop capture, physical Wi-Fi, actual input and iPad display time. The injected pauses were in acknowledgements only.
+
+The separate in-memory fragment loss trial decoded 114 of 120 frames at both sizes. The fixture discards six dependent pictures while waiting for a simulated sync refresh. It does not measure a production datagram path.
+
+Run after a Release host build with the local derived data directory.
+
+```sh
+d=.build/Xcode/Build/Products/Release
+xcrun swiftc -O -swift-version 5 -parse-as-library -I "$d" "$d/GlassCore.o" Scripts/PacingProbe.swift -o .build/PacingProbe
+.build/PacingProbe
+```
+
+On the iPad, start with Adaptive on the same Wi-Fi network. Repeat a steady scroll and a window drag, type in a disposable document, then disconnect. Repeat on USB if available. Use `Scripts/report --timeline` for matched gaps and TCP counters and `Scripts/report --compare-back 1` for the previous run. Compare equivalent activity, resolution and mode before drawing conclusions. End-to-end latency and Sidecar parity remain unverified.

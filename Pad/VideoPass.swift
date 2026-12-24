@@ -5,6 +5,12 @@ import Metal
 // Both SDR modes use the 709 YCbCr matrix and sRGB transfer. Conversion is
 // straight into nonlinear RGB. The layer labels those bytes sRGB or P3.
 final class VideoPass: @unchecked Sendable {
+  // Prepare once while the encrypted link is connecting. All rendering
+  // still occurs on the main queue with one renderer per active stream.
+  static let prepared = MTLCreateSystemDefaultDevice().flatMap { VideoPass(device: $0) }
+  static func warmUp() {
+    DispatchQueue.global(qos: .userInitiated).async { _ = prepared }
+  }
   private let pipeline: MTLRenderPipelineState
   private let cache: CVMetalTextureCache
   private static let source = """

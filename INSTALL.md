@@ -16,7 +16,7 @@ The source serves the unsigned iPad app from [GitHub Releases](https://github.co
 
 ## Updating an existing installation
 
-For 0.6.0 use Glass Host 0.6.0 and update the existing iPad installation using the same AltStore source and Apple account. Keep your current pairing. In the session panel, **Split** next to the bitrate indicates that Glass negotiated separate connections for input and media. USB uses one connection. **P3** shows that wide color is active. Open the sliders panel or hold two fingers still. Under **Display → Stream quality**, select **Responsive** for the lowest bandwidth 60 fps preset. Sessions start in **Adaptive**. Choose **Retina** for finer detail. For a fair comparison repeat the same drag, scroll and typing tasks on each setting.
+For 0.7.0 use Glass Host 0.7.0 and update the existing iPad installation using the same AltStore source and Apple account. Keep your current pairing. In the session panel, **Split** next to the bitrate indicates that Glass negotiated separate connections for input and media. USB uses one connection. **P3** shows that wide color is active. Open the sliders panel or hold two fingers still. Under **Display → Stream quality**, select **Responsive** for the lowest bandwidth 60 fps preset. Sessions start in **Adaptive**. Choose **Retina** for finer detail. For a fair comparison repeat the same drag, scroll and typing tasks on each setting.
 
 ## Install the IPA manually
 
