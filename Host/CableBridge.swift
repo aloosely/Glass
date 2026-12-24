@@ -2,35 +2,60 @@ import Foundation
 import GlassCore
 import Network
 
-// One short-lived connection, restricted to one USB device and Glass's port.
-// Relay ciphertext without interpreting it. Each direction waits for the
-// previous write to complete before reading the next block.
+// Connects through usbmuxd to a USB-attached iPad listening on Glass's port.
+// Relays ciphertext on a dedicated high-priority queue with TCP_NODELAY.
 final class CableBridge {
   var ready: ((NWEndpoint.Port) -> Void)?
   var failed: ((String) -> Void)?
+  private let queue = DispatchQueue(label: "glass.cable", qos: .userInteractive)
   private var device: NWConnection?
   private var local: NWConnection?
   private var listener: NWListener?
+  private var candidates: [Int] = []
   private var stopped = false
   func start() {
-    request(nil)
+    queue.async { self.request(nil) }
     DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-      if let self, self.local == nil { self.fail("USB connection timed out.") }
+      self?.queue.async {
+        if let self, self.local == nil { self.fail("USB connection timed out.") }
+      }
     }
   }
   func stop() {
+    queue.async {
+      self.stopped = true
+      self.device?.cancel()
+      self.local?.cancel()
+      self.listener?.cancel()
+      self.device = nil
+      self.local = nil
+      self.listener = nil
+    }
+    DispatchQueue.main.async {
+      self.ready = nil
+      self.failed = nil
+    }
+  }
+  private func fail(_ message: String = "Check the USB cable and tap Wait for USB on iPad.") {
+    guard !stopped else { return }
     stopped = true
     device?.cancel()
     local?.cancel()
     listener?.cancel()
-    ready = nil
-    failed = nil
+    DispatchQueue.main.async { [weak self] in
+      let report = self?.failed
+      self?.ready = nil
+      self?.failed = nil
+      report?(message)
+    }
   }
-  private func fail(_ message: String = "Check the USB cable and tap Wait for USB on iPad.") {
-    guard !stopped else { return }
-    let report = failed
-    stop()
-    report?(message)
+  private func tryNextDevice() {
+    guard !candidates.isEmpty else {
+      fail("Check the USB cable and tap Wait for USB on iPad.")
+      return
+    }
+    let next = candidates.removeFirst()
+    request(next)
   }
   private func request(_ id: Int?) {
     let conn = NWConnection(to: .unix(path: "/var/run/usbmuxd"), using: .tcp)
@@ -48,64 +73,78 @@ final class CableBridge {
           completion: .contentProcessed { [weak self] error in
             if error != nil { self?.fail() }
           })
-        self.readReply(conn, Data()) { bridge, reply in
-          guard
-            let fields = try? PropertyListSerialization.propertyList(from: reply, format: nil)
-              as? [String: Any]
-          else {
+        self.readExact(conn, 16) { bridge, header in
+          guard let count = MuxRecord.payloadSize(header) else {
             bridge.fail()
             return
           }
-          if id == nil {
-            guard let device = MuxRecord.singleDevice(fields) else {
-              bridge.fail("Connect just the paired iPad by USB, then try again.")
+          bridge.readExact(conn, count) { bridge, reply in
+            guard
+              let fields = try? PropertyListSerialization.propertyList(from: reply, format: nil)
+                as? [String: Any]
+            else {
+              bridge.fail()
               return
             }
-            conn.cancel()
-            bridge.request(device)
-          } else if fields["Number"] as? Int == 0 {
-            bridge.forward(conn)
-          } else {
-            bridge.fail()
+            if id == nil {
+              let devices = MuxRecord.usbDevices(fields)
+              guard !devices.isEmpty else {
+                bridge.fail("Connect your paired iPad by USB, then try again.")
+                return
+              }
+              conn.cancel()
+              bridge.candidates = devices
+              bridge.tryNextDevice()
+            } else if fields["Number"] as? Int == 0 {
+              bridge.forward(conn)
+            } else {
+              conn.cancel()
+              bridge.tryNextDevice()
+            }
           }
         }
-      case .waiting, .failed: self.fail()
+      case .waiting, .failed:
+        if id != nil && !self.candidates.isEmpty {
+          conn.cancel()
+          self.tryNextDevice()
+        } else {
+          self.fail()
+        }
       default: break
       }
     }
-    conn.start(queue: .main)
+    conn.start(queue: queue)
   }
-  // A short-lived listing socket may close immediately after sending its
-  // response. Read the header and body together whenever they are available.
-  private func readReply(
-    _ conn: NWConnection, _ prefix: Data,
+  private func readExact(
+    _ conn: NWConnection, _ needed: Int, _ collected: Data = Data(),
     then: @escaping (CableBridge, Data) -> Void
   ) {
-    conn.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576 - prefix.count) {
+    let remaining = needed - collected.count
+    guard remaining > 0 else {
+      then(self, collected)
+      return
+    }
+    conn.receive(minimumIncompleteLength: 1, maximumLength: remaining) {
       [weak self] data, _, complete, error in
       guard let self, !self.stopped, self.device === conn else { return }
-      var response = prefix
-      if let data { response.append(data) }
-      if response.count >= 16 {
-        guard let count = MuxRecord.payloadSize(response.prefix(16)), response.count <= count + 16
-        else {
-          self.fail()
-          return
-        }
-        if response.count == count + 16 {
-          then(self, Data(response.dropFirst(16)))
-          return
-        }
+      var buffer = collected
+      if let data { buffer.append(data) }
+      if buffer.count == needed {
+        then(self, buffer)
+        return
       }
       guard !complete, error == nil, data?.isEmpty == false else {
         self.fail()
         return
       }
-      self.readReply(conn, response, then: then)
+      self.readExact(conn, needed, buffer, then: then)
     }
   }
   private func forward(_ remote: NWConnection) {
-    let p = NWParameters.tcp
+    let tcp = NWProtocolTCP.Options()
+    tcp.noDelay = true
+    tcp.disableAckStretching = true
+    let p = NWParameters(tls: nil, tcp: tcp)
     p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     guard let l = try? NWListener(using: p) else {
       fail()
@@ -113,7 +152,9 @@ final class CableBridge {
     }
     listener = l
     l.stateUpdateHandler = { [weak self, weak l] state in
-      if case .ready = state, let port = l?.port { self?.ready?(port) }
+      if case .ready = state, let port = l?.port {
+        DispatchQueue.main.async { self?.ready?(port) }
+      }
       if case .failed = state { self?.fail() }
     }
     l.newConnectionHandler = { [weak self] incoming in
@@ -123,14 +164,14 @@ final class CableBridge {
       }
       self.local = incoming
       self.listener?.cancel()
-      incoming.start(queue: .main)
+      incoming.start(queue: self.queue)
       self.pump(incoming, remote)
       self.pump(remote, incoming)
     }
-    l.start(queue: .main)
+    l.start(queue: queue)
   }
   private func pump(_ source: NWConnection, _ sink: NWConnection) {
-    source.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+    source.receive(minimumIncompleteLength: 1, maximumLength: 262144) {
       [weak self] data, _, _, error in
       guard let self, !self.stopped else { return }
       guard error == nil, let data, !data.isEmpty else {

@@ -47,8 +47,12 @@ static BOOL matches(Class cls, SEL sel, const char *encoding) {
         && matches(display,@selector(applySettings:),"B24@0:8@16");
 }
 - (instancetype)initWithFrequency:(unsigned int)hz {
+    return [self initWithWidth:1210 height:834 frequency:hz];
+}
+- (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height frequency:(unsigned int)hz {
     self = [super init];
     if (!self || ![GlassSpace isSupported] || (hz != 60 && hz != 120)) return nil;
+    if (width < 640 || width > 2048 || height < 480 || height > 1600) return nil;
     @try {
         id<GlassDisplayABI> setup = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
         setup.name = @"Glass · iPad";
@@ -57,8 +61,8 @@ static BOOL matches(Class cls, SEL sel, const char *encoding) {
         setup.productID = 0x4153;
         setup.serialNumber = 0x53495044;
         setup.sizeInMillimeters = CGSizeMake(233,161);
-        setup.maxPixelsWide = 2420;
-        setup.maxPixelsHigh = 1668;
+        setup.maxPixelsWide = width * 2;
+        setup.maxPixelsHigh = height * 2;
         setup.whitePoint = CGPointMake(.3127,.329);
         setup.redPrimary = CGPointMake(.64,.33);
         setup.greenPrimary = CGPointMake(.30,.60);
@@ -66,7 +70,7 @@ static BOOL matches(Class cls, SEL sel, const char *encoding) {
         id<GlassDisplayABI> settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
         settings.hiDPI = 1;
         id<GlassDisplayABI> modeClass = [NSClassFromString(@"CGVirtualDisplayMode") alloc];
-        id mode = [modeClass initWithWidth:1210 height:834 refreshRate:hz];
+        id mode = [modeClass initWithWidth:width height:height refreshRate:hz];
         if (!mode) return nil;
         settings.modes = @[mode];
         id<GlassDisplayABI> displayClass = [NSClassFromString(@"CGVirtualDisplay") alloc];

@@ -155,6 +155,7 @@ final class AppMenus {
     var separator = false
     let start = ProcessInfo.processInfo.systemUptime
     var budget = 48000
+    let encoder = JSONEncoder()
     for item in container.menuChildren {
       guard ProcessInfo.processInfo.systemUptime - start < 1.5 else { return [] }
       guard item.value(kAXHiddenAttribute) as? Bool != true else { continue }
@@ -171,7 +172,7 @@ final class AppMenus {
         title: title, shortcut: MenuRow.shortcut(character: key, modifiers: mask),
         enabled: item.menuEnabled && (!root || child != nil), checked: !mark.isEmpty,
         submenu: child != nil, startsGroup: separator)
-      budget -= (try? JSONEncoder().encode(row).count) ?? 65536
+      budget -= (try? encoder.encode(row).count) ?? 65536
       guard budget > 0 else { break }
       entries.append(Entry(row: row, element: item, child: child))
       separator = false
@@ -189,7 +190,9 @@ extension AXUIElement {
       AXUIElementCopyAttributeValues(self, kAXChildrenAttribute as CFString, 0, 180, &values)
         == .success
     else { return [] }
-    return values as? [AXUIElement] ?? []
+    let list = values as? [AXUIElement] ?? []
+    for element in list { AXUIElementSetMessagingTimeout(element, 0.05) }
+    return list
   }
   fileprivate var submenu: AXUIElement? {
     menuChildren.first { $0.value(kAXRoleAttribute) as? String == kAXMenuRole }

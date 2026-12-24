@@ -5,9 +5,11 @@ import ScreenCaptureKit
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private let sound: ((SoundFrame) -> Void)?
+  private let soundEncoder: SoundCodec.Encoder?
   private let encoder: Encoder
   private let id: UUID
   private let queue = DispatchQueue(label: "glass.capture", qos: .userInteractive)
+  private let audioQueue = DispatchQueue(label: "glass.audio", qos: .userInteractive)
   private var stream: SCStream?
   private var latest: CMSampleBuffer?
   private var flight: FlightWindow
@@ -32,12 +34,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   init(
     id: UUID, source: Source, width: Int, height: Int, codec: Codec, rate: Int, fps: Int = 60,
-    wideColor: Bool = false,
+    wideColor: Bool = false, compressedAudio: Bool = false,
     sound: ((SoundFrame) -> Void)? = nil,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
     flight = FlightWindow(fps: fps, rate: rate)
     self.sound = sound
+    self.soundEncoder = (sound != nil && compressedAudio) ? SoundCodec.Encoder() : nil
     self.id = id
     self.output = output
     encoder = try Encoder(
@@ -46,7 +49,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let c = SCStreamConfiguration()
     c.width = width
     c.height = height
-    c.queueDepth = 3
+    c.queueDepth = 5
     // Tolerate small deviations from the nominal refresh period.
     c.minimumFrameInterval = CMTime(value: 99, timescale: Int32(fps * 100))
     c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -70,7 +73,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     let stream = SCStream(filter: filter, configuration: c, delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-    if sound != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
+    if sound != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
     self.stream = stream
   }
   func start() async throws { try await stream?.startCapture() }
@@ -82,13 +85,24 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     stream?.stopCapture(completionHandler: { _ in })
     stream = nil
   }
-  func stream(_ stream: SCStream, didStopWithError error: Error) { output(nil) }
+  func stream(_ stream: SCStream, didStopWithError error: Error) {
+    queue.async {
+      guard self.active else { return }
+      self.active = false
+      self.output(nil)
+    }
+  }
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of type: SCStreamOutputType
   ) {
-    if active, type == .audio, let sound, let frame = SoundFrame(stream: id, sample: sampleBuffer) {
-      sound(frame)
+    if type == .audio {
+      guard let sound else { return }
+      if let soundEncoder {
+        for frame in soundEncoder.encode(stream: id, sample: sampleBuffer) { sound(frame) }
+      } else if let frame = SoundFrame(stream: id, sample: sampleBuffer) {
+        sound(frame)
+      }
       return
     }
     guard active, type == .screen, sampleBuffer.isValid,
@@ -173,7 +187,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let completed = ProcessInfo.processInfo.systemUptime
         self?.queue.async { [weak self] in
           guard let self, self.active else { return }
-          if let frame { self.flight.encoded(number, bytes: frame.bytes.count) }
+          if let frame {
+            self.flight.encoded(number, bytes: frame.bytes.count)
+          } else {
+            self.flight.cancel(number)
+          }
           self.measured?(
             Measurement(
               number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,

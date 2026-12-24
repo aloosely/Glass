@@ -90,17 +90,24 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     guard live, client.control, !client.context.secure else { return }
     guard let token = client.context.field else {
       let banner = UILabel()
-      banner.text = "  Tap a Mac field first. Glass can’t verify focus.  "
+      banner.text = "Tap a Mac field first. Glass can’t verify focus."
+      banner.numberOfLines = 0
+      banner.textAlignment = .center
       banner.backgroundColor = .secondarySystemBackground
       banner.textColor = .label
-      banner.sizeToFit()
+      banner.layer.cornerRadius = 12
+      banner.clipsToBounds = true
+      let maxW = max(200, bounds.width - 48)
+      let fit = banner.sizeThatFits(CGSize(width: maxW - 24, height: 120))
+      banner.frame = CGRect(x: 0, y: 0, width: min(maxW, fit.width + 28), height: fit.height + 16)
       banner.center = CGPoint(x: bounds.midX, y: bounds.midY)
       addSubview(banner)
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) { banner.removeFromSuperview() }
       return
     }
     if editing == token {
-      if wantsDraft { setDraft(true) }
+      setDraft(wantsDraft || client.display?.directTyping != true)
+      editor.becomeFirstResponder()
       return
     }
     client.release()
@@ -176,9 +183,7 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
       }
     case .text(let value):
       if !latch.isEmpty {
-        guard let ascii = value.lowercased().first?.asciiValue, value.count == 1,
-          (97...122).contains(ascii), let key = KeyMap.mac(Int(ascii) - 93)
-        else {
+        guard value.count == 1, let key = Self.chordKey(value) else {
           setDraft(true)
           return
         }
@@ -270,14 +275,24 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     latch.removeAll()
     (editor.inputAccessoryView as? UIToolbar)?.items?.forEach { $0.tintColor = nil }
   }
+  private static func chordKey(_ value: String) -> Int? {
+    guard let ch = value.lowercased().first else { return nil }
+    if let ascii = ch.asciiValue, (97...122).contains(ascii) {
+      return KeyMap.mac(Int(ascii) - 93)
+    }
+    let map: [Character: Int] = [
+      "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+      " ": 49, "-": 27, "=": 24, "+": 24, "[": 33, "]": 30, "\\": 42, ";": 41, "'": 39,
+      ",": 43, ".": 47, "/": 44, "`": 50,
+    ]
+    return map[ch]
+  }
   private func commit() {
     guard live, let token = editing, client.context.field == token, editor.markedTextRange == nil,
       !client.context.secure, let text = editor.text, !text.isEmpty
     else { return }
     if !latch.isEmpty {
-      guard let scalar = text.lowercased().first?.asciiValue, text.count == 1,
-        (97...122).contains(scalar), let code = KeyMap.mac(Int(scalar) - 97 + 4)
-      else { return }
+      guard text.count == 1, let code = Self.chordKey(text) else { return }
       chord(code)
     } else {
       guard text.utf16.count <= 4096, text.allSatisfy({ String($0).utf16.count <= 20 }) else {
@@ -319,7 +334,9 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     completion(editing == elementIdentifier ? editor : nil)
   }
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    guard live, editing == nil, client.control, !client.context.secure else {
+    // Allow direct hardware keyboards in secure/password fields (raw HID
+    // keycodes without iPadOS text buffering); software keyboard/Scribble stay blocked.
+    guard live, editing == nil, client.control else {
       super.pressesBegan(presses, with: event)
       return
     }
@@ -341,8 +358,7 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
   private func updateRepeat() {
     repeatTimer?.invalidate()
     repeatTimer = nil
-    guard let code = keys.repeating, client.context.application != nil, !client.context.secure
-    else { return }
+    guard let code = keys.repeating, client.context.application != nil else { return }
     let field = client.context.field
     let window = client.context.window
     let app = client.context.application
@@ -350,7 +366,7 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
       [weak self] timer in
       guard let self, self.live, self.editing == nil, self.keys.repeating == code,
         self.client.context.window == window, self.client.context.field == field,
-        self.client.context.application == app, !self.client.context.secure
+        self.client.context.application == app
       else {
         timer.invalidate()
         return

@@ -1,11 +1,18 @@
 import PencilKit
 import SwiftUI
 
+private final class CanvasHolder: ObservableObject {
+  let canvas = PKCanvasView()
+}
+
 struct Markup: View {
   let image: UIImage
   let done: () -> Void
-  @State private var canvas = PKCanvasView()
+  @StateObject private var holder = CanvasHolder()
+  private var canvas: PKCanvasView { holder.canvas }
   @State private var exported: UIImage?
+  @State private var zoomScale: CGFloat = 1
+  @State private var lastZoom: CGFloat = 1
   @State private var selected = 0
   @State private var previous = 0
   @State private var confirmDiscard = false
@@ -25,12 +32,22 @@ struct Markup: View {
     ZStack {
       Color.black.ignoresSafeArea()
       GeometryReader { geo in
-        let scale = min(geo.size.width / image.size.width, geo.size.height / image.size.height)
+        let safeW = max(1, image.size.width)
+        let safeH = max(1, image.size.height)
+        let scale = min(geo.size.width / safeW, geo.size.height / safeH)
         ZStack {
           Image(uiImage: image)
           Ink(canvas: canvas, tool: tool, pencilOnly: pencilOnly)
-        }.frame(width: image.size.width, height: image.size.height)
-          .scaleEffect(scale).position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }.frame(width: safeW, height: safeH)
+          .scaleEffect(scale * zoomScale)
+          .position(x: geo.size.width / 2, y: geo.size.height / 2)
+          .gesture(
+            MagnifyGesture()
+              .onChanged { value in
+                zoomScale = min(5, max(1, lastZoom * value.magnification))
+              }
+              .onEnded { _ in lastZoom = zoomScale }
+          )
       }.ignoresSafeArea()
     }
     .overlay(alignment: .bottom) {

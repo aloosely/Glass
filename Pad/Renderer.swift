@@ -138,10 +138,18 @@ struct Desktop: UIViewRepresentable {
       space = CGColorSpace(name: wide ? CGColorSpace.displayP3 : CGColorSpace.sRGB)!
       (layer as? CAMetalLayer)?.colorspace = space
     }
-    private let ci: CIContext
-    private let commands: MTLCommandQueue
+    private lazy var ci: CIContext = {
+      let gpu = device ?? MTLCreateSystemDefaultDevice()
+      if let gpu {
+        return CIContext(
+          mtlDevice: gpu, options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+      }
+      return CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+    }()
+    private let commands: MTLCommandQueue?
     private var schedule = DrawSchedule()
     private var videoPass: VideoPass?
+    private var consecutiveGPUErrors = 0
     private var retrying = false
     private var lastUpdate = 0.0
     private var settling = false
@@ -168,27 +176,35 @@ struct Desktop: UIViewRepresentable {
       }
     }
     init() {
-      let gpu = MTLCreateSystemDefaultDevice()!
-      ci = CIContext(
-        mtlDevice: gpu, options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
-      commands = gpu.makeCommandQueue()!
+      let gpu = MTLCreateSystemDefaultDevice()
+      commands = gpu?.makeCommandQueue()
+      videoPass = VideoPass.ready
       super.init(frame: .zero, device: gpu)
       delegate = self
-      framebufferOnly = false
+      // Enable GPU lossless framebuffer compression (AFBC/TBDR) when Metal
+      // VideoPass is active; fall back to false only if Core Image is needed.
+      framebufferOnly = videoPass != nil
       (layer as? CAMetalLayer)?.colorspace = space
       isPaused = true
       enableSetNeedsDisplay = false
-      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let pass = VideoPass.prepared
-        DispatchQueue.main.async {
-          self?.videoPass = pass
-          if pass != nil { self?.invalidateImage() }
+      if videoPass == nil {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+          let pass = VideoPass.prepared
+          DispatchQueue.main.async {
+            guard let self else { return }
+            self.videoPass = pass
+            if pass != nil {
+              self.framebufferOnly = true
+              self.invalidateImage()
+            }
+          }
         }
       }
       isUserInteractionEnabled = false
       backgroundColor = .black
       preferredFramesPerSecond = 120
     }
+    deinit { videoPass?.flush() }
     required init(coder: NSCoder) { fatalError() }
     func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
       let time = CACurrentMediaTime()
@@ -279,7 +295,7 @@ struct Desktop: UIViewRepresentable {
         return
       }
       let wait = CACurrentMediaTime()
-      guard let drawable = currentDrawable, let command = commands.makeCommandBuffer() else {
+      guard let drawable = currentDrawable, let command = commands?.makeCommandBuffer() else {
         timing?.detail.drawableMiss += 1
         retry(ticket)
         return
@@ -297,6 +313,11 @@ struct Desktop: UIViewRepresentable {
       {
         if let timing { timing.detail.metalFrames = (timing.detail.metalFrames ?? 0) + 1 }
       } else {
+        if framebufferOnly {
+          framebufferOnly = false
+          retry(ticket)
+          return
+        }
         guard let image = composite(drawableSize) else {
           retry(ticket)
           return
@@ -325,8 +346,12 @@ struct Desktop: UIViewRepresentable {
           guard let self else { return }
           guard success else {
             self.timing?.detail.gpuErrors += 1
-            let canFallBack = self.videoPass != nil
-            self.videoPass = nil
+            self.consecutiveGPUErrors += 1
+            let canFallBack = self.videoPass != nil && self.consecutiveGPUErrors >= 3
+            if canFallBack {
+              self.videoPass = nil
+              self.framebufferOnly = false
+            }
             if self.schedule.finish(ticket) {
               self.enqueueDraw()
             } else if canFallBack {
@@ -334,6 +359,7 @@ struct Desktop: UIViewRepresentable {
             }
             return
           }
+          self.consecutiveGPUErrors = 0
           if self.schedule.finish(ticket) { self.enqueueDraw() }
           if began > 0, ended >= began {
             self.timing?.record(.gpuWait, began - commit)

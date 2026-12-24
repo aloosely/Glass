@@ -31,11 +31,16 @@ private struct HostSymbol: View {
 
 struct HostPanel: View {
   @ObservedObject var host: Host
+  private static let qrContext = CIContext()
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
         Label("Glass Host", systemImage: "rectangle.on.rectangle").font(.title2.bold())
-        Text(host.name).font(.headline)
+        Text(host.name).font(.headline).textSelection(.enabled)
+        if let port = host.listenPort {
+          Text("Port \(port)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
         HStack {
           Circle().fill(host.sharing ? Color.green : Color.secondary).frame(width: 8, height: 8)
           Text(host.status).foregroundStyle(.secondary)
@@ -55,7 +60,14 @@ struct HostPanel: View {
               .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 15)).frame(
                 maxWidth: .infinity)
           }
-          Text(code).font(.system(.caption, design: .monospaced))
+          HStack {
+            Text(code).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            Spacer()
+            Button("Copy", systemImage: "doc.on.doc") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(code, forType: .string)
+            }.buttonStyle(.borderless).controlSize(.small)
+          }
           Text(
             "Scan only with your iPad. This grants access until you forget it. Code expires in two minutes."
           ).font(.caption).foregroundStyle(.secondary)
@@ -81,9 +93,18 @@ struct HostPanel: View {
           Button("Pair iPad") { host.pair() }.buttonStyle(.borderedProminent)
         }
         Divider()
-        Picker("Display", selection: $host.selected) {
+        Picker(
+          "Display",
+          selection: Binding(
+            get: { host.selected },
+            set: { next in
+              guard next != host.selected else { return }
+              host.selected = next
+              host.restart()
+            })
+        ) {
           ForEach(host.screens) { Text($0.name).tag($0.id) }
-        }.onChange(of: host.selected) { host.restart() }
+        }
         if !host.recording {
           Button("Allow Screen Recording…") {
             if !CGRequestScreenCaptureAccess() { settings("ScreenCapture") }
@@ -145,6 +166,10 @@ struct HostPanel: View {
             settings("Accessibility")
           }
         }
+        Toggle("Allow nearby wireless (AWDL)", isOn: $host.allowNearby).toggleStyle(.switch)
+        Text("Keep off on home Wi-Fi to avoid periodic 100 ms radio stalls.").font(.caption)
+          .foregroundStyle(.secondary)
+        Toggle("Launch at login", isOn: $host.launchAtLogin).toggleStyle(.switch)
         Divider()
         HStack {
           Button("Refresh access") {
@@ -158,8 +183,8 @@ struct HostPanel: View {
           }
         }
       }.padding(20)
-    }.scrollBounceBehavior(.basedOnSize).frame(
-      width: 348, height: min(620, (NSScreen.main?.visibleFrame.height ?? 780) - 70)
+    }.scrollBounceBehavior(.basedOnSize).frame(width: 348).frame(
+      maxHeight: min(620, (NSScreen.main?.visibleFrame.height ?? 780) - 70)
     ).onAppear { host.permissions() }
   }
   func settings(_ key: String) {
@@ -169,8 +194,9 @@ struct HostPanel: View {
   func qr(_ code: String) -> NSImage? {
     let filter = CIFilter.qrCodeGenerator()
     filter.message = Data(("glass1:" + code).utf8)
-    guard let result = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+    guard let result = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+      let cg = Self.qrContext.createCGImage(result, from: result.extent)
     else { return nil }
-    return NSImage(cgImage: CIContext().createCGImage(result, from: result.extent)!, size: .zero)
+    return NSImage(cgImage: cg, size: .zero)
   }
 }

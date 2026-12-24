@@ -5,11 +5,17 @@ import UIKit
 final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
   let renderer = Renderer()
   let client: Client
-  let id: UUID
+  var id: UUID
   let screen: CGRect
   var map: Mapping? { didSet { renderer.mapping = map } }
   var mode: Mode = .fit
   private var pointer = UIView()
+  private let remoteCursor = UIImageView()
+  private var remoteCursorStyle: CursorStyle = .arrow
+  private var remoteCursorPoint: CGPoint?
+  private let hapticLight = UIImpactFeedbackGenerator(style: .light)
+  private let hapticMedium = UIImpactFeedbackGenerator(style: .medium)
+  private var keyboardButtonTask: DispatchWorkItem?
   private var touch: UITouch?
   private var start = CGPoint.zero
   private var last = CGPoint.zero
@@ -68,12 +74,19 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       renderer.timing = client.timing
       renderer.configureColor(wide: client.display?.wideColor == true)
       renderer.profile = client.display?.profile ?? .automatic
-      renderer.visible = { [weak client] n, lag in client?.didPresent(id, n, lag: lag) }
+      renderer.visible = { [weak self] n, lag in
+        guard let self else { return }
+        self.client.didPresent(self.id, n, lag: lag)
+      }
     #endif
-    renderer.drawn = { [weak client] n in client?.didDraw(id, n) }
+    renderer.drawn = { [weak self] n in
+      guard let self else { return }
+      self.client.didDraw(self.id, n)
+    }
     client.paint = { [weak self] in self?.renderer.update($0, $1) }
     client.snapshot = { [weak self] in self?.renderer.freeze() }
     client.resetInput = { [weak self] in self?.cancelLocal() }
+    client.cursorMoved = { [weak self] pos, style in self?.updateRemoteCursor(pos, style: style) }
     client.flush()
     pointer.frame.size = CGSize(width: 14, height: 14)
     pointer.layer.cornerRadius = 7
@@ -82,6 +95,14 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     pointer.backgroundColor = .black.withAlphaComponent(0.6)
     pointer.isUserInteractionEnabled = false
     pointer.isHidden = true
+    remoteCursor.isUserInteractionEnabled = false
+    remoteCursor.isHidden = true
+    remoteCursor.tintColor = .white
+    remoteCursor.layer.shadowColor = UIColor.black.cgColor
+    remoteCursor.layer.shadowOpacity = 0.85
+    remoteCursor.layer.shadowRadius = 1.5
+    remoteCursor.layer.shadowOffset = CGSize(width: 0, height: 1)
+    remoteCursor.contentMode = .scaleAspectFit
     contact.isUserInteractionEnabled = false
     contact.isHidden = true
     contact.layer.cornerRadius = 19
@@ -89,6 +110,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     contact.layer.borderWidth = 1.5
     contact.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.23)
     addSubview(contact)
+    addSubview(remoteCursor)
     addSubview(pointer)
     let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
     hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
@@ -126,8 +148,17 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     let magnify = UITapGestureRecognizer(target: self, action: #selector(magnified))
     magnify.numberOfTouchesRequired = 3
     addGestureRecognizer(magnify)
+    var swipes: [UIGestureRecognizer] = []
+    for direction: UISwipeGestureRecognizer.Direction in [.up, .down, .left, .right] {
+      let swipe = UISwipeGestureRecognizer(target: self, action: #selector(threeFingerSwipe))
+      swipe.numberOfTouchesRequired = 3
+      swipe.direction = direction
+      swipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+      addGestureRecognizer(swipe)
+      swipes.append(swipe)
+    }
     // Multi-finger gestures must never delay a completed single tap.
-    for gesture in [pinch, pan, menu, secondary, magnify] as [UIGestureRecognizer] {
+    for gesture in ([pinch, pan, menu, secondary, magnify] + swipes) as [UIGestureRecognizer] {
       gesture.delaysTouchesBegan = false
       gesture.delaysTouchesEnded = false
     }
@@ -166,6 +197,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     motion?.invalidate()
     motion = nil
     touch = nil
+    pairStart.removeAll()
     autoOffer = nil
     held = false
     drawing = false
@@ -177,10 +209,18 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     panel?.removeFromSuperview()
     panel = nil
     pointer.isHidden = true
+    keyboardButtonTask?.cancel()
     keyboardButton.isHidden = true
     finishEditor()
   }
   func sync() {
+    if let stream = client.stream, stream != id {
+      id = stream
+      #if !targetEnvironment(simulator)
+        renderer.configureColor(wide: client.display?.wideColor == true)
+        renderer.profile = client.display?.profile ?? .automatic
+      #endif
+    }
     guard client.stream == id else { return }
     if mode != client.mode {
       mode = client.mode
@@ -265,12 +305,70 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     guard live, editing == nil, panel == nil, let q = map?.remote(p) else { return }
     client.send(.pointer(q, .move, right: right, count: clicks))
   }
+  private func updateRemoteCursor(_ pos: CGPoint, style: CursorStyle) {
+    remoteCursorPoint = pos
+    guard let mapping = map, style != .hidden, !trackpad else {
+      remoteCursor.isHidden = true
+      return
+    }
+    if style != remoteCursorStyle || remoteCursor.image == nil {
+      remoteCursorStyle = style
+      let symbol: String
+      switch style {
+      case .arrow, .hidden: symbol = "cursorarrow"
+      case .iBeam: symbol = "character.cursor.ibeam"
+      case .pointingHand: symbol = "hand.point.up.left.fill"
+      case .openHand: symbol = "hand.raised.fill"
+      case .closedHand: symbol = "hand.grab.fill"
+      case .crosshair: symbol = "plus"
+      case .resizeLeftRight: symbol = "arrow.left.and.right"
+      case .resizeUpDown: symbol = "arrow.up.and.down"
+      case .notAllowed: symbol = "nosign"
+      }
+      let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+      remoteCursor.image = UIImage(systemName: symbol, withConfiguration: cfg)
+      remoteCursor.frame.size = CGSize(width: 22, height: 22)
+    }
+    let local = mapping.cursorLocation(pos)
+    guard mapping.viewport.contains(local) else {
+      remoteCursor.isHidden = true
+      return
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    remoteCursor.center = CGPoint(x: local.x + (style == .arrow ? 6 : 0), y: local.y + (style == .arrow ? 8 : 0))
+    remoteCursor.isHidden = false
+    CATransaction.commit()
+  }
+  @objc func threeFingerSwipe(_ g: UISwipeGestureRecognizer) {
+    guard live, client.control, editing == nil, panel == nil,
+      client.display?.gestures == true
+    else { return }
+    let action: GestureAction
+    switch g.direction {
+    case .up: action = .missionControl
+    case .down: action = .appExpose
+    case .left: action = .spaceRight
+    case .right: action = .spaceLeft
+    default: return
+    }
+    hapticLight.impactOccurred()
+    client.send(.gesture(action))
+  }
   @objc func hovered(_ g: UIHoverGestureRecognizer) {
     guard live, editing == nil else { return }
     let p = g.location(in: self)
-    pointer.isHidden = g.state == .ended || g.state == .cancelled || map?.remote(p) == nil
+    let ended = g.state == .ended || g.state == .cancelled || map?.remote(p) == nil
+    if ended && trackpad {
+      showCursor()
+      return
+    }
+    pointer.isHidden = ended
     pointer.center = p
-    if !pointer.isHidden, touch == nil { move(p) }
+    if !pointer.isHidden, touch == nil {
+      if trackpad { cursor = map?.remote(p) }
+      move(p)
+    }
   }
   @objc func mouseMoved(_ g: UIHoverGestureRecognizer) {
     if touch == nil {
@@ -292,8 +390,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     guard live, client.control, editing == nil, !pinching, g.state == .ended,
       let p = trackpad ? cursor : map?.remote(g.location(in: self))
     else { return }
+    hapticMedium.impactOccurred()
     tapAt(p, right: true, count: 1)
     feedback(p)
+    if trackpad { showCursor() }
   }
   private func tapAt(_ point: CGPoint, right: Bool, count: Int) {
     if client.display?.lowLatency == true {
@@ -321,6 +421,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     }
   }
   @objc func magnified(_ g: UITapGestureRecognizer) {
+    guard live, editing == nil, panel == nil else { return }
     if map?.canPan == true {
       fit()
       return
@@ -332,9 +433,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   func gestureRecognizer(
     _ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
   ) -> Bool {
-    g is UIPinchGestureRecognizer || other is UIPinchGestureRecognizer
+    (g is UIPinchGestureRecognizer && other is UIPanGestureRecognizer)
+      || (other is UIPinchGestureRecognizer && g is UIPanGestureRecognizer)
   }
   @objc func pinched(_ g: UIPinchGestureRecognizer) {
+    guard live, editing == nil, panel == nil else { return }
     let p = g.location(in: self)
     pinching = g.state == .began || g.state == .changed
     if pinching { pinchSession = true }
@@ -345,6 +448,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     }
   }
   @objc func panned(_ g: UIPanGestureRecognizer) {
+    guard live, editing == nil, panel == nil else { return }
     let p = g.location(in: self)
     if g.state == .began {
       let travel = g.translation(in: self)
@@ -453,6 +557,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     motion?.invalidate()
     motion = nil
     if touch?.type == .pencil && t.type == .direct { return }
+    // If a palm rested first and Apple Pencil touches down, promote the Pencil.
+    if touch?.type == .direct && t.type == .pencil {
+      client.release()
+      touch = nil
+    }
     pairStart.removeAll()
     if touch != nil || touches.count > 1 {
       for finger in event?.allTouches ?? touches
@@ -519,6 +628,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   }
   private func press() {
     held = true
+    if touch?.type == .direct { hapticLight.impactOccurred() }
     client.send(.pointer(origin, .down, right: right, count: clicks))
   }
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -690,9 +800,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       y: max(8, min(rect.maxY + 6, bounds.height - 60)), width: 52, height: 44)
     keyboardButton.isHidden = false
     addSubview(keyboardButton)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-      self?.keyboardButton.isHidden = true
-    }
+    keyboardButtonTask?.cancel()
+    let task = DispatchWorkItem { [weak self] in self?.keyboardButton.isHidden = true }
+    keyboardButtonTask = task
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: task)
   }
   private func showWindow(_ token: UUID) {
     let stack = UIStackView()

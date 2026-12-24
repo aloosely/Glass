@@ -21,8 +21,14 @@ public enum NetworkPolicy {
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
     tcp.disableAckStretching = true
+    tcp.enableKeepalive = true
+    tcp.keepaliveIdle = 10
+    tcp.keepaliveInterval = 3
+    tcp.keepaliveCount = 3
     let p = NWParameters(tls: tls, tcp: tcp)
-    p.serviceClass = .responsiveData
+    // Keep control and media in the same WMM access category so high-bitrate
+    // video in AC_VI never starves control ACKs or input in AC_BE.
+    p.serviceClass = .interactiveVideo
     p.includePeerToPeer = nearby
     p.prohibitedInterfaceTypes = [.cellular]
     return p
@@ -55,6 +61,7 @@ public enum Vault {
   }
   public static func save(_ data: Data, as name: String) throws {
     guard data.count == 32 else { throw Packet.Failure.invalid }
+    SecItemDelete(query(name) as CFDictionary)
     var q = query(name)
     q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     q[kSecValueData as String] = data
@@ -78,6 +85,10 @@ public final class Link {
   }
   public var ready: () -> Void = {}
   public var received: (Packet) -> Void = { _ in }
+  // Optional fast-path callbacks invoked directly on the receive queue so
+  // video and audio frames never stall behind DispatchQueue.main.
+  public var receivedVideo: ((VideoFrame) -> Void)?
+  public var receivedSound: ((SoundFrame) -> Void)?
   public var closed: () -> Void = {}
   public var path: String {
     guard let p = connection.currentPath else { return "Unknown path" }
@@ -108,7 +119,7 @@ public final class Link {
   private var stopped = false
   private var deliveries = 0
   private var queuedBytes = 0
-  private var atCapacity: Bool { deliveries >= 8 || queuedBytes >= Packet.limit }
+  private var atCapacity: Bool { deliveries >= 24 || queuedBytes >= Packet.limit }
 
   private var transfer: NWConnection.PendingDataTransferReport?
   private var collecting = false
@@ -160,7 +171,9 @@ public final class Link {
           self.ready()
         }
         self.read(4, header: true)
-      case .failed, .waiting, .cancelled: self.stopReading()
+      case .waiting(let error):
+        if case .tls = error { self.stopReading() }
+      case .failed, .cancelled: self.stopReading()
       default: break
       }
     }
@@ -179,10 +192,16 @@ public final class Link {
     closed()
     ready = {}
     received = { _ in }
+    receivedVideo = nil
+    receivedSound = nil
     closed = {}
   }
   public func sendSound(_ frame: SoundFrame) {
-    if (split ? side?.pending ?? 6 : pending) < 6 { write(.sound(frame)) }
+    let target = split ? (side ?? self) : self
+    target.reader.async {
+      guard !target.stopped, target.pendingCount < 8 else { return }
+      target.enqueueWrite(.sound(frame), completionOnMain: false, completion: nil)
+    }
   }
   public func send(_ m: Message) { write(.message(m)) }
   public func sendReport(_ id: UUID, _ sample: PerformanceSample, viaMedia: Bool) {
@@ -191,45 +210,83 @@ public final class Link {
     guard output.pending < 2 else { return }
     output.send(.performance(id, sample))
   }
+  // Accessed only on reader for off-main-thread media writes.
+  private var pendingCount = 0
+  public func writeDirect(_ packet: Packet, completion: (() -> Void)? = nil) {
+    let target = (split && packet.onMediaConnection) ? (side ?? self) : self
+    target.reader.async { [weak target] in
+      guard let target, !target.stopped else { return }
+      target.enqueueWrite(packet, completionOnMain: false, completion: completion)
+    }
+  }
   public func write(_ packet: Packet, completion: (() -> Void)? = nil) {
     guard !finished else { return }
     if split, let side, packet.onMediaConnection {
       side.write(packet, completion: completion)
       return
     }
-    guard pending < 128 else {
+    guard pending < 256 else {
       close()
       return
     }
     pending += 1
     if let timing { timing.detail.maxPending = max(timing.detail.maxPending, pending) }
-    let queued = ProcessInfo.processInfo.systemUptime
-    let media = packet.onMediaConnection
-    // Framing a large sync frame or file block must not block the UI.
     reader.async { [weak self] in
       guard let self, !self.stopped else { return }
-      guard let d = try? packet.encoded() else {
-        self.stopReading()
-        return
-      }
-      let sent = ProcessInfo.processInfo.systemUptime
-      self.spacing(packet, at: sent, processing: sent - queued)
-      self.connection.send(
-        content: d,
-        completion: .contentProcessed { [weak self] error in
-          let processed = ProcessInfo.processInfo.systemUptime
-          DispatchQueue.main.async {
-            guard let self, !self.finished else { return }
-            self.timing?.record(media ? .mediaDispatch : .controlDispatch, sent - queued)
-            self.timing?.record(media ? .mediaWrite : .controlWrite, processed - sent)
-            self.timing?.record(
-              media ? .mediaCompletion : .controlCompletion,
-              ProcessInfo.processInfo.systemUptime - processed)
-            self.pending -= 1
-            if error != nil { self.close() } else { completion?() }
-          }
-        })
+      self.enqueueWrite(packet, completionOnMain: true, completion: completion)
     }
+  }
+  private func enqueueWrite(_ packet: Packet, completionOnMain: Bool, completion: (() -> Void)?) {
+    guard !stopped else { return }
+    guard pendingCount < 256 else {
+      stopReading()
+      return
+    }
+    pendingCount += 1
+    let queued = ProcessInfo.processInfo.systemUptime
+    let media = packet.onMediaConnection
+    guard let d = try? packet.encoded() else {
+      pendingCount -= 1
+      stopReading()
+      return
+    }
+    let sent = ProcessInfo.processInfo.systemUptime
+    spacing(packet, at: sent, processing: sent - queued)
+    connection.send(
+      content: d,
+      completion: .contentProcessed { [weak self] error in
+        let processed = ProcessInfo.processInfo.systemUptime
+        guard let self else { return }
+        self.pendingCount = max(0, self.pendingCount - 1)
+        if !completionOnMain {
+          if error != nil {
+            self.stopReading()
+          } else {
+            completion?()
+          }
+          if let timing = self.timing {
+            DispatchQueue.main.async { [weak self] in
+              guard let self, !self.finished else { return }
+              timing.record(media ? .mediaDispatch : .controlDispatch, sent - queued)
+              timing.record(media ? .mediaWrite : .controlWrite, processed - sent)
+              timing.record(
+                media ? .mediaCompletion : .controlCompletion,
+                ProcessInfo.processInfo.systemUptime - processed)
+            }
+          }
+          return
+        }
+        DispatchQueue.main.async {
+          guard !self.finished else { return }
+          self.timing?.record(media ? .mediaDispatch : .controlDispatch, sent - queued)
+          self.timing?.record(media ? .mediaWrite : .controlWrite, processed - sent)
+          self.timing?.record(
+            media ? .mediaCompletion : .controlCompletion,
+            ProcessInfo.processInfo.systemUptime - processed)
+          self.pending = max(0, self.pending - 1)
+          if error != nil { self.close() } else { completion?() }
+        }
+      })
   }
   private func stopReading() {
     guard !stopped else { return }
@@ -255,10 +312,20 @@ public final class Link {
         self.bodyStart = ProcessInfo.processInfo.systemUptime
         self.read(length, header: false)
       } else if let packet = try? Packet.decode(data) {
-        self.deliveries += 1
-        self.queuedBytes += n
         let parsed = ProcessInfo.processInfo.systemUptime
         self.spacing(packet, at: parsed, processing: parsed - self.bodyStart)
+        if case .video(let frame) = packet, let direct = self.receivedVideo {
+          direct(frame)
+          self.read(4, header: true)
+          return
+        }
+        if case .sound(let frame) = packet, let direct = self.receivedSound {
+          direct(frame)
+          self.read(4, header: true)
+          return
+        }
+        self.deliveries += 1
+        self.queuedBytes += n
         DispatchQueue.main.async { [weak self] in
           guard let self, !self.finished else { return }
           self.timing?.record(
@@ -302,11 +369,11 @@ extension Link {
   // Only called after the normal pairing and authenticated hello. The random
   // per-connection TLS credential is delivered over that encrypted channel,
   // never advertised in Bonjour, persisted, or reused after reconnect.
-  public func offerMedia(timeout: Double = 1.6, start: @escaping () -> Void) {
+  public func offerMedia(timeout: Double = 1.6, nearby: Bool = false, start: @escaping () -> Void) {
     guard !finished, establishing == nil, side == nil else { return }
     let secret = NetworkPolicy.key()
     let ticket = UUID()
-    let params = NetworkPolicy.parameters(secret)
+    let params = NetworkPolicy.parameters(secret, nearby: nearby)
     params.serviceClass = .interactiveVideo
     establishing = start
     guard let server = try? NWListener(using: params) else {
@@ -323,7 +390,7 @@ extension Link {
           return
         }
         self.send(.mediaOffer(ticket, port.rawValue, secret))
-      case .failed, .waiting: self.finishOffer(false)
+      case .failed: self.finishOffer(false)
       default: break
       }
     }
@@ -385,6 +452,8 @@ extension Link {
     params.serviceClass = .interactiveVideo
     let child = Link(NWConnection(host: host, port: port, using: params))
     child.timing = timing
+    if let videoHandler = receivedVideo { child.receivedVideo = videoHandler }
+    if let soundHandler = receivedSound { child.receivedSound = soundHandler }
     side = child
     clientPending = true
     child.ready = { [weak child] in child?.send(.mediaBind(ticket)) }

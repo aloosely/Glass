@@ -10,7 +10,9 @@ extension AXUIElement {
   }
   func child(_ key: String) -> AXUIElement? {
     guard let v = value(key), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-    return (v as! AXUIElement)
+    let element = v as! AXUIElement
+    AXUIElementSetMessagingTimeout(element, 0.035)
+    return element
   }
   fileprivate func read<T>(_ key: String, _ kind: AXValueType, _ result: inout T) -> Bool {
     guard let v = value(key), CFGetTypeID(v) == AXValueGetTypeID() else { return false }
@@ -195,6 +197,7 @@ extension Accessibility {
     var match: AXUIElement?
     for window in windows {
       guard valid() else { return false }
+      AXUIElementSetMessagingTimeout(window, 0.04)
       guard window.rect == frame, window.value(kAXTitleAttribute) as? String == title else {
         continue
       }
@@ -223,6 +226,7 @@ extension Accessibility {
     else { return false }
     for other in windows {
       guard valid() else { return false }
+      AXUIElementSetMessagingTimeout(other, 0.035)
       if !CFEqual(other, focused), other.rect == frame { return false }
     }
     let system = AXUIElementCreateSystemWide()
@@ -233,6 +237,7 @@ extension Accessibility {
         AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element)
           == .success
       else { return nil }
+      if let element { AXUIElementSetMessagingTimeout(element, 0.035) }
       return element
     }
     var pid: pid_t = 0

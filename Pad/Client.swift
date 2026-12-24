@@ -165,6 +165,7 @@ final class Client: ObservableObject {
   @Published var mode: Mode = .fit
   private(set) var stats = ""
   @Published var stream: UUID?
+  @Published var viewID = UUID()
   // Do not put UIKit, text services or Metal startup on the critical path
   // between receiving the stream description and decoding the first image.
   @Published var hasImage = false
@@ -175,6 +176,11 @@ final class Client: ObservableObject {
   var paint: ((CVPixelBuffer, UInt64) -> Void)?
   var snapshot: (() -> UIImage?)?
   var resetInput: (() -> Void)?
+  var cursorMoved: ((CGPoint, CursorStyle) -> Void)?
+  private var controlHintTask: DispatchWorkItem?
+  private var backgroundMac: Mac?
+  private var backgroundedAt: Date?
+  var waitingUSB: Bool { usbListener != nil }
   private var browser: NWBrowser?
   private var link: GlassCore.Link?
   private var stamp: Double = 0
@@ -316,16 +322,66 @@ final class Client: ObservableObject {
   }
   private var usbListener: NWListener?
   private var usb = false
+  func connectManual(host: String, port: UInt16, id: String, code: String? = nil) {
+    let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanHost.isEmpty, port > 0, let nwPort = NWEndpoint.Port(rawValue: port),
+      cleanID.count == 8, cleanID.allSatisfy({ $0.isHexDigit })
+    else {
+      status = "Enter a valid host/IP, port, and 8-character Mac ID."
+      return
+    }
+    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(cleanHost), port: nwPort)
+    let mac = Mac(name: "\(cleanHost) · \(cleanID)", endpoint: endpoint)
+    disconnect()
+    if let code, !code.isEmpty {
+      pair(mac, code: code)
+    } else if let secret = try? Vault.read(mac.id) {
+      key = secret
+      connect(mac, secret: secret, pair: false)
+    } else {
+      pairing = mac
+    }
+  }
+  func enterBackground() {
+    guard let mac = target, accepted, !usb else {
+      if target != nil { disconnect() }
+      return
+    }
+    backgroundMac = mac
+    backgroundedAt = Date()
+    disconnect()
+  }
+  func enterForeground() {
+    if let mac = backgroundMac, let at = backgroundedAt, Date().timeIntervalSince(at) < 120,
+      target == nil, let secret = try? Vault.read(mac.id)
+    {
+      backgroundMac = nil
+      backgroundedAt = nil
+      key = secret
+      connect(mac, secret: secret, pair: false)
+      return
+    }
+    backgroundMac = nil
+    backgroundedAt = nil
+    if target == nil { browse() }
+  }
+  func matchIPadDisplay(size: CGSize, highRefresh: Bool) {
+    guard let stream, presented else { return }
+    let w = max(640, min(2048, Int(size.width.rounded())))
+    let h = max(480, min(1600, Int(size.height.rounded())))
+    link?.send(.requestDisplaySize(stream, w, h, highRefresh ? 120 : 60))
+  }
   func waitForUSB(_ id: String) {
     guard let name = remembered[id], let key = try? Vault.read(id) else {
       status = "Pair on the local network before using USB."
       return
     }
-    disconnect()
     let mac = Mac(
       name: name,
       endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Cable.port)!))
     guard mac.id == id else { return }
+    disconnect()
     do {
       let l = try Cable.listener(key: key)
       usbListener = l
@@ -369,6 +425,13 @@ final class Client: ObservableObject {
     link = l
     timing = StageRecorder()
     l.timing = timing
+    l.receivedSound = { [weak self] sound in
+      self?.audio.enqueue(sound) { [weak self] in
+        guard let self, self.stream == sound.stream else { return }
+        self.soundProblem = true
+        self.setSound(false)
+      }
+    }
     l.ready = { [weak self, weak l] in
       guard let self, self.link === l else { return }
       #if targetEnvironment(simulator)
@@ -471,8 +534,10 @@ final class Client: ObservableObject {
         disconnect("The sharing source changed. Reconnect to select a desktop.")
         return
       }
-      let sameView = display.continuesView(of: self.display) && self.control == enabled
+      let sameView =
+        display.continuesView(of: self.display) && self.control == enabled && self.hasImage
       reset(preservingView: sameView)
+      if !sameView { viewID = UUID() }
       started = now
       stream = id
       self.display = display
@@ -488,10 +553,11 @@ final class Client: ObservableObject {
       control = enabled
       dimensions = "\(w) × \(h)"
       stats = dimensions
+      let fps = display.profile?.frameRate ?? 60
       #if targetEnvironment(simulator)
-        decoder = Decoder(codec, width: w, height: h)
+        decoder = Decoder(codec, width: w, height: h, fps: fps)
       #else
-        decoder = Decoder(codec, width: w, height: h, nativeVideo: true)
+        decoder = Decoder(codec, width: w, height: h, nativeVideo: true, fps: fps)
       #endif
       sample.width = w
       sample.height = h
@@ -502,9 +568,11 @@ final class Client: ObservableObject {
       lastReport = now
     case .message(.controlResult(let id, let success)):
       guard stream == id, pressControls else { return }
+      controlHintTask?.cancel()
       controlHint = !success
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.controlHint = false
-      }
+      let task = DispatchWorkItem { [weak self] in self?.controlHint = false }
+      controlHintTask = task
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: task)
     case .message(.apps(let id, let ticket, let choices)):
       guard stream == id, menu, appRequest == ticket, control else { return }
       applications = choices
@@ -545,6 +613,8 @@ final class Client: ObservableObject {
         commandResult = .unavailable
       }
       context = c
+    case .message(.cursor(let pos, let style)):
+      cursorMoved?(pos, style)
     case .message(.menuReply(let id, let ticket, let response)):
       guard id == stream, commandRequest == ticket, menu, browsingCommands else { return }
       commandRequest = nil
@@ -574,7 +644,7 @@ final class Client: ObservableObject {
       if let lastReceipt { timing.record(.receiveGap, receipt - lastReceipt) }
       lastReceipt = receipt
       sample.received += 1
-      if arrived.count > 16 { arrived.removeAll(keepingCapacity: true) }
+      if frame.number > 16 { arrived[frame.number - 16] = nil }
       arrived[frame.number] = receipt
       #if !targetEnvironment(simulator)
         receivedAt[frame.number] = receipt
@@ -813,8 +883,7 @@ final class Client: ObservableObject {
     closeMenu()
   }
   func transfer(_ text: String?, session: UUID) {
-    guard let stream, stream == session, canAct, display?.textSharing == true,
-      !transferring, context.window != nil
+    guard let stream, stream == session, canAct, display?.textSharing == true, !transferring
     else { return }
     if let text, !TextTransfer.allowed(text) {
       transferStatus = "Use plain text up to 8 KB."
@@ -917,20 +986,24 @@ final class Client: ObservableObject {
     probe = InteractionProbe(diagnostics: timing)
     audio.stop()
     exchange.detach()
-    resetInput?()
-    paint = nil
-    snapshot = nil
-    resetInput = nil
-    closeMenu()
-    clearWindows()
-    if !preservingView { markup = nil }
+    if !preservingView {
+      resetInput?()
+      paint = nil
+      snapshot = nil
+      resetInput = nil
+      cursorMoved = nil
+      closeMenu()
+      clearWindows()
+      markup = nil
+      hasImage = false
+      mode = .fit
+    }
     stream = nil
     display = nil
     pressControls = false
     controlHint = false
     context = .init()
     decoder = nil
-    hasImage = false
     presented = false
     stamp = 0
     first = nil
@@ -938,7 +1011,6 @@ final class Client: ObservableObject {
     rendered = FrameCounter()
     receivedBytes = 0
     count = 0
-    if !preservingView { mode = .fit }
   }
   func disconnect(_ reason: String = "") {
     if accepted { log.note(.disconnected, run: run) }

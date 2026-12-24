@@ -23,6 +23,7 @@ public struct Quality {
   public private(set) var level: Int
   private let detail: Bool
   private let responsive: Bool
+  private let highRefresh: Bool
   private var pressure = 0
   private var slow = 0
   private var fast = 0
@@ -30,6 +31,7 @@ public struct Quality {
   public init(constrained: Bool, profile: StreamProfile = .automatic) {
     detail = profile == .text
     responsive = profile == .responsive
+    highRefresh = profile == .highRefresh
     baseline = max(profile.minimumLevel, constrained ? 1 : 0)
     level = baseline
   }
@@ -39,11 +41,13 @@ public struct Quality {
   private var good = 0
   public var rate: Int {
     let tiers =
-      detail
-      ? [[18, 26, 34], [13, 18, 23], [8, 11, 14], [4, 6, 8]]
-      : responsive
-        ? [[12, 16, 20], [8, 11, 15], [5, 7, 10], [3, 4, 5]]
-        : [[14, 20, 27], [10, 14, 18], [6, 9, 12], [3, 5, 6]]
+      highRefresh
+      ? [[20, 28, 38], [14, 20, 26], [9, 13, 17], [5, 7, 9]]
+      : detail
+        ? [[18, 26, 34], [13, 18, 23], [8, 11, 14], [4, 6, 8]]
+        : responsive
+          ? [[12, 16, 20], [8, 11, 15], [5, 7, 10], [3, 4, 5]]
+          : [[14, 20, 27], [10, 14, 18], [6, 9, 12], [3, 5, 6]]
     return tiers[level][budget] * 1_000_000
   }
   public mutating func sample(milliseconds: Double, mediaMS: Double = 0) -> Bool {
@@ -63,10 +67,10 @@ public struct Quality {
       good = 0
     }
     slow = delay > 95 ? slow + 1 : 0
-    fast = delay < 60 ? fast + 1 : 0
+    fast = delay < 60 ? fast + 1 : max(0, fast - 5)
     if slow >= (detail ? 12 : 6), level < 3 {
       level += 1
-    } else if fast >= 100, level > baseline {
+    } else if fast >= 30, level > baseline {
       level -= 1
     } else {
       return false
@@ -141,6 +145,11 @@ public struct FlightWindow {
   }
   public mutating func encoded(_ n: UInt64, bytes: Int) {
     if outstanding[n] != nil { outstanding[n] = bytes }
+  }
+  public mutating func cancel(_ n: UInt64) {
+    outstanding.removeValue(forKey: n)
+    issued.removeValue(forKey: n)
+    local.remove(n)
   }
   public mutating func sent(_ n: UInt64) { local.remove(n) }
   public mutating func ack(_ n: UInt64, at time: Double = ProcessInfo.processInfo.systemUptime) {

@@ -45,14 +45,17 @@ public enum Cable {
       guard (17...1_048_576).contains(words[0]), words[1...] == [1, 8, 1] else { return nil }
       return Int(words[0]) - 16
     }
-    public static func singleDevice(_ reply: [String: Any]) -> Int? {
-      let devices = (reply["DeviceList"] as? [[String: Any]] ?? []).compactMap { record -> Int? in
+    public static func usbDevices(_ reply: [String: Any]) -> [Int] {
+      (reply["DeviceList"] as? [[String: Any]] ?? []).compactMap { record -> Int? in
         guard let info = record["Properties"] as? [String: Any],
           info["ConnectionType"] as? String == "USB",
           let id = record["DeviceID"] as? Int, id > 0
         else { return nil }
         return id
       }
+    }
+    public static func singleDevice(_ reply: [String: Any]) -> Int? {
+      let devices = usbDevices(reply)
       return devices.count == 1 ? devices[0] : nil
     }
   }

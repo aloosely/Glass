@@ -87,6 +87,11 @@ public struct TransferPanel: View {
       if case .success = result {
         issue = ""
         exchange.saved(id)
+      } else if case .failure(let error) = result,
+        (error as NSError).domain == NSCocoaErrorDomain,
+        (error as NSError).code == CocoaError.userCancelled.rawValue
+      {
+        issue = ""
       } else {
         issue = "Couldn’t save. You can try again."
       }

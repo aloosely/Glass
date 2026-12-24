@@ -8,11 +8,24 @@ final class VideoPass: @unchecked Sendable {
   // Prepare once while the encrypted link is connecting. All rendering
   // still occurs on the main queue with one renderer per active stream.
   static let prepared = MTLCreateSystemDefaultDevice().flatMap { VideoPass(device: $0) }
+  private static let lock = NSLock()
+  private static var _ready: VideoPass?
+  static var ready: VideoPass? {
+    lock.lock()
+    defer { lock.unlock() }
+    return _ready
+  }
   static func warmUp() {
-    DispatchQueue.global(qos: .userInitiated).async { _ = prepared }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let pass = prepared
+      lock.lock()
+      _ready = pass
+      lock.unlock()
+    }
   }
   private let pipeline: MTLRenderPipelineState
   private let cache: CVMetalTextureCache
+  private var renders = 0
   private static let source = """
     #include <metal_stdlib>
     using namespace metal;
@@ -90,7 +103,10 @@ final class VideoPass: @unchecked Sendable {
     encoder.setFragmentBytes(&gain, length: MemoryLayout<Float>.size, index: 1)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()
+    renders &+= 1
+    if renders.isMultiple(of: 60) { CVMetalTextureCacheFlush(cache, 0) }
     command.addCompletedHandler { _ in withExtendedLifetime((buffer, y, uv)) {} }
     return true
   }
+  func flush() { CVMetalTextureCacheFlush(cache, 0) }
 }

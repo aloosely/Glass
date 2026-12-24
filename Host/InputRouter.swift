@@ -15,12 +15,21 @@ final class InputRouter {
       switch code {
       case 55, 54: f.insert(.maskCommand)
       case 56, 60: f.insert(.maskShift)
+      case 57: f.insert(.maskAlphaShift)
       case 58, 61: f.insert(.maskAlternate)
       case 59, 62: f.insert(.maskControl)
       default: break
       }
     }
     return f
+  }
+  private static func isModifierKey(_ code: CGKeyCode) -> Bool {
+    [54, 55, 56, 57, 58, 59, 60, 61, 62].contains(code)
+  }
+  private func postKey(_ code: CGKeyCode, down: Bool) {
+    let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+    if Self.isModifierKey(code) { e?.type = .flagsChanged }
+    post(e)
   }
   private func post(_ e: CGEvent?) {
     e?.flags = flags
@@ -42,7 +51,7 @@ final class InputRouter {
     case .pointer(let p, let phase, let right, let count):
       point(p, phase, right, count, screen, nil)
     case .pen(let p, let phase, let sample):
-      guard sample.valid, phase != .move || button == false else {
+      guard sample.valid else {
         release()
         return
       }
@@ -59,11 +68,15 @@ final class InputRouter {
     case .key(let code, let down):
       guard (0...126).contains(code) else { return }
       let k = CGKeyCode(code)
-      if down { held.insert(k) } else if held.remove(k) == nil { return }
-      post(CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: down))
+      if down {
+        guard held.insert(k).inserted else { return }
+      } else if held.remove(k) == nil {
+        return
+      }
+      postKey(k, down: down)
     case .repeatKey(let code):
       guard (0...126).contains(code), held.contains(CGKeyCode(code)),
-        flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty
+        flags.intersection([.maskCommand, .maskControl]).isEmpty
       else { return }
       let repeatEvent = CGEvent(
         keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true)
@@ -74,7 +87,9 @@ final class InputRouter {
         ax.matches(token, screen: screen)
       else { return }
       for down in [true, false] {
-        post(CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down))
+        let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
       }
     case .text(let text, let token):
       guard let chunks = KeyboardCommit.chunks(text), ax.matches(token, screen: screen) else {
@@ -89,6 +104,29 @@ final class InputRouter {
         }
       }
     case .window(let action, let token): ax.perform(action, token: token, screen: screen)
+    case .gesture(let action):
+      release()
+      let chord: [CGKeyCode]
+      switch action {
+      case .missionControl: chord = [59, 126]
+      case .appExpose: chord = [59, 125]
+      case .spaceLeft: chord = [59, 123]
+      case .spaceRight: chord = [59, 124]
+      case .showDesktop: chord = [103]
+      }
+      let extraFlags: CGEventFlags = chord.first == 59 ? .maskControl : []
+      for k in chord {
+        let e = CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: true)
+        if Self.isModifierKey(k) { e?.type = .flagsChanged }
+        e?.flags = extraFlags
+        e?.post(tap: .cghidEventTap)
+      }
+      for k in chord.reversed() {
+        let e = CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: false)
+        if Self.isModifierKey(k) { e?.type = .flagsChanged }
+        e?.flags = k == 59 ? [] : extraFlags
+        e?.post(tap: .cghidEventTap)
+      }
     case .release: release()
     }
   }
@@ -141,7 +179,7 @@ final class InputRouter {
   func releaseKeys() {
     for k in Array(held) {
       held.remove(k)
-      post(CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: false))
+      postKey(k, down: false)
     }
   }
 }

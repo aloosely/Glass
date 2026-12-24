@@ -3,9 +3,11 @@ import Combine
 import GlassCore
 import Network
 import ScreenCaptureKit
+import ServiceManagement
 
 final class Host: ObservableObject {
   @Published var status = "Starting"
+  @Published private(set) var listenPort: UInt16?
   @Published var code: String?
   @Published var trusted: String?
   @Published var sharing = false
@@ -43,12 +45,36 @@ final class Host: ObservableObject {
       }
     }
   }
+  @Published var allowNearby = UserDefaults.standard.bool(forKey: "allowNearby") {
+    didSet {
+      UserDefaults.standard.set(allowNearby, forKey: "allowNearby")
+      if !sharing && !paused && !locked && code == nil, let key = try? Vault.read("iPad") {
+        listen(key)
+      }
+    }
+  }
+  @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled) {
+    didSet {
+      guard oldValue != launchAtLogin else { return }
+      do {
+        if launchAtLogin {
+          try SMAppService.mainApp.register()
+        } else {
+          try SMAppService.mainApp.unregister()
+        }
+      } catch {
+        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+      }
+    }
+  }
   @Published var selected = CGMainDisplayID()
   @Published private(set) var space: GlassSpace?
   @Published var experimental120 = false
-  func createSpace() {
-    guard !sharing, space == nil, !locked, sessionUnlocked else { return }
-    guard let newSpace = GlassSpace(frequency: experimental120 ? 120 : 60) else {
+  func createSpace(width: UInt32 = 1210, height: UInt32 = 834, hz: UInt32? = nil) {
+    guard !locked, sessionUnlocked else { return }
+    let freq = hz ?? (experimental120 ? 120 : 60)
+    if space != nil { removeSpace() }
+    guard let newSpace = GlassSpace(width: width, height: height, frequency: freq) else {
       status = "Extended display unavailable on this Mac."
       return
     }
@@ -63,8 +89,11 @@ final class Host: ObservableObject {
         self.status = "Couldn’t create a separate desktop."
         return
       }
-      if !self.sharing {
-        self.selected = screen.id
+      self.selected = screen.id
+      if self.sharing {
+        self.source = nil
+        self.restart()
+      } else {
         self.status = "Extended desktop · " + String(screen.refreshHz ?? 0) + " Hz reported"
       }
     }
@@ -138,6 +167,10 @@ final class Host: ObservableObject {
   private var focusRequest = 0
   private let appMenus = AppMenus()
   private var locked = false
+  private var displaysAsleep = false
+  private var cursorTimer: Timer?
+  private var lastCursorPoint = CGPoint(x: -1, y: -1)
+  private var lastCursorStyle: CursorStyle = .arrow
   private var current: Display? { screens.first { $0.id == selected } }
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   private var canControl: Bool { source == nil && control && accessibility && !locked }
@@ -153,19 +186,26 @@ final class Host: ObservableObject {
     let center = NSWorkspace.shared.notificationCenter
     for event in [
       NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
-      NSWorkspace.sessionDidResignActiveNotification,
-    ] {
-      center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in self?.lock()
-      }
-    }
-    for event in [
-      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
-      NSWorkspace.sessionDidBecomeActiveNotification,
     ] {
       center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+        self?.displaysAsleep = true
+        self?.lock()
+      }
+    }
+    center.addObserver(
+      forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.lock() }
+    for event in [
+      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+    ] {
+      center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+        self?.displaysAsleep = false
         self?.unlock()
       }
     }
+    center.addObserver(
+      forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.unlock() }
     DistributedNotificationCenter.default().addObserver(
       forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
     ) { [weak self] _ in self?.lock() }
@@ -220,7 +260,7 @@ final class Host: ObservableObject {
     end("Mac locked or asleep")
   }
   private func unlock() {
-    if sessionUnlocked {
+    if !displaysAsleep && sessionUnlocked {
       locked = false
       if !paused { resume() }
     }
@@ -269,20 +309,31 @@ final class Host: ObservableObject {
   private func cancelListener() {
     listener?.cancel()
     listener = nil
+    listenPort = nil
   }
   private func listen(_ key: Data) {
     cancelListener()
     guard !locked, !paused else { return }
     do {
-      let l = try NWListener(using: NetworkPolicy.parameters(key))
+      // Keep AWDL off by default on infrastructure Wi-Fi to avoid periodic
+      // 100 ms off-channel radio stalls.
+      let l = try NWListener(using: NetworkPolicy.parameters(key, nearby: allowNearby))
       listener = l
       l.service = .init(name: name, type: NetworkPolicy.service)
       l.stateUpdateHandler = { [weak self, weak l] state in
         guard let self, let l, self.listener === l else { return }
         switch state {
         case .ready:
+          self.listenPort = l.port?.rawValue
           if !self.sharing { self.status = self.code == nil ? "Available" : "Scan on iPad" }
-        case .failed, .waiting: self.status = "Check Local Network access"
+        case .waiting:
+          self.status = "Check Local Network access"
+        case .failed:
+          self.status = "Check Local Network access"
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak l] in
+            guard let self, let l, self.listener === l, !self.locked, !self.paused else { return }
+            self.listen(key)
+          }
         default: break
         }
       }
@@ -420,7 +471,7 @@ final class Host: ObservableObject {
       wideColor = modern && p3 == true
       if split == true, bridge == nil, let link {
         negotiating = true
-        link.offerMedia { [weak self, weak link] in
+        link.offerMedia(nearby: allowNearby) { [weak self, weak link] in
           guard let self, let link, self.link === link, self.sharing else { return }
           self.negotiating = false
           self.restart()
@@ -428,6 +479,7 @@ final class Host: ObservableObject {
       } else {
         restart()
       }
+      startCursorSync()
       return
     }
     switch msg {
@@ -561,7 +613,6 @@ final class Host: ObservableObject {
           let title = item.title, String(title.prefix(140)) == target.choice.title,
           self.input.ax.raise(owner: target.owner, title: title, frame: item.frame, valid: valid)
         else {
-          self.end("Couldn’t identify that window. Select the Mac to return to desktop.")
           return
         }
         self.source = nil
@@ -608,14 +659,6 @@ final class Host: ObservableObject {
         return
       }
       appMenus.invalidate()
-      switch event {
-      case .key(_, true), .repeatKey:
-        guard !lastContext.secure else {
-          input.release()
-          return
-        }
-      default: break
-      }
       input.apply(event, screen: screen.bounds)
       let applied = now
       timing.record(.inputWork, applied - began)
@@ -715,12 +758,16 @@ final class Host: ObservableObject {
       guard allowWindows, gate.presented, gate.id == stream,
         let choice = catalog.take(token, for: stream, now: now)
       else {
-        end("The window list changed. Reconnect to refresh it.")
         return
       }
       soundOn = false
       source = choice
       restart()
+    case .requestDisplaySize(let stream, let width, let height, let hz):
+      guard gate.id == stream, gate.presented, GlassSpace.isSupported(),
+        (640...2048).contains(width), (480...1600).contains(height)
+      else { return }
+      createSpace(width: UInt32(width), height: UInt32(height), hz: hz >= 119 ? 120 : 60)
     case .select(let id, let requested):
       guard screens.contains(where: { $0.id == id }) else { return }
       source = nil
@@ -739,7 +786,7 @@ final class Host: ObservableObject {
   private func transfer(_ id: UUID, _ t: Double, _ incoming: String?) -> (Bool, String?) {
     guard shareText, permitted(id, t), let screen = current else { return (false, nil) }
     let context = input.ax.snapshot(screen.bounds)
-    guard context.window != nil, !context.secure, permitted(id, t) else { return (false, nil) }
+    guard !context.secure, permitted(id, t) else { return (false, nil) }
     let board = NSPasteboard.general
     if let incoming {
       guard TextTransfer.allowed(incoming) else { return (false, nil) }
@@ -837,18 +884,15 @@ final class Host: ObservableObject {
         announced.audioAvailable = source == nil && allowSound
         announced.audioActive = announced.audioAvailable == true && soundOn
         var audio: ((SoundFrame) -> Void)?
-        if announced.audioActive == true {
-          audio = { [weak self] sound in
-            let sent = ProcessInfo.processInfo.systemUptime
-            DispatchQueue.main.async {
-              guard let self, self.gate.id == id, self.gate.presented, self.allowSound,
-                self.soundOn,
-                self.source == nil, self.now - sent < 0.12, self.now - self.lastEcho < 1
-              else { return }
-              self.link?.sendSound(sound)
-            }
+        let streamLink = self.link
+        if announced.audioActive == true, let streamLink {
+          audio = { sound in
+            streamLink.sendSound(sound)
           }
         }
+        announced.compressedAudio = true
+        announced.cursorSync = true
+        announced.gestures = true
         announced.allowsWindows = allowWindows
         announced.stylus = canControl
         announced.directTyping = canControl
@@ -895,40 +939,47 @@ final class Host: ObservableObject {
           h = size.height
         } else {
           captureSource = .desktop(display)
-          w = min(quality.width, Int(screen.bounds.width * 2))
+          let pixelWidth =
+            CGDisplayCopyDisplayMode(screen.id)?.pixelWidth ?? Int(screen.bounds.width * 2)
+          w = min(quality.width, max(640, pixelWidth))
           h = 2 * Int((Double(w) * screen.bounds.height / screen.bounds.width / 2).rounded())
         }
+        weak var activeCapture: Capture?
         let capture = try Capture(
           id: id, source: captureSource, width: w, height: h, codec: codec,
           rate: rate,
-          fps: profile.frameRate, wideColor: wideColor, sound: audio
-        ) { [weak self] frame in
-          DispatchQueue.main.async {
-            guard let self, self.gate.id == id else { return }
-            guard let frame else {
+          fps: profile.frameRate, wideColor: wideColor, compressedAudio: modern, sound: audio
+        ) { [weak self, weak streamLink] frame in
+          guard let frame else {
+            DispatchQueue.main.async { [weak self] in
+              guard let self, self.gate.id == id else { return }
               self.end("Capture interrupted")
-              return
             }
-            let start = self.now
-            let n = frame.number
+            return
+          }
+          let start = ProcessInfo.processInfo.systemUptime
+          let n = frame.number
+          streamLink?.writeDirect(.video(frame)) { [weak self] in
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            activeCapture?.sent(n)
+            DispatchQueue.main.async {
+              guard let self, self.gate.id == id else { return }
+              self.writing.remove(n)
+              self.writeTime.add(seconds: elapsed)
+              self.observeWrite(elapsed)
+            }
+          }
+          DispatchQueue.main.async { [weak self] in
+            guard let self, self.gate.id == id else { return }
             self.sentAt[n] = start
-            // Feedback while a write is stuck matters more than waiting
-            // for a delayed decoder ACK or the next heartbeat.
+            self.writing.insert(n)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.038) { [weak self] in
               guard let self, self.gate.id == id, self.writing.contains(n) else { return }
               self.observeWrite(self.now - start)
             }
-            self.writing.insert(n)
-            self.link?.write(.video(frame)) { [weak self] in
-              guard let self, self.gate.id == id else { return }
-              self.writing.remove(n)
-              let elapsed = self.now - start
-              self.writeTime.add(seconds: elapsed)
-              self.observeWrite(elapsed)
-              self.capture?.sent(n)
-            }
           }
         }
+        activeCapture = capture
         capture.measured = { [weak self] m in
           DispatchQueue.main.async {
             guard let self, self.gate.id == id else { return }
@@ -995,7 +1046,52 @@ final class Host: ObservableObject {
     capture?.stop()
     capture = nil
   }
+  private func startCursorSync() {
+    cursorTimer?.invalidate()
+    lastCursorPoint = CGPoint(x: -1, y: -1)
+    let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+      self?.pollCursor()
+    }
+    RunLoop.main.add(t, forMode: .common)
+    cursorTimer = t
+  }
+  private func pollCursor() {
+    guard sharing, gate.presented, source == nil, let screen = current,
+      let event = CGEvent(source: nil)
+    else { return }
+    let pos = event.location
+    guard screen.bounds.contains(pos) else { return }
+    let style = Self.classifyCursor(NSCursor.currentSystem)
+    if hypot(pos.x - lastCursorPoint.x, pos.y - lastCursorPoint.y) >= 1 || style != lastCursorStyle
+    {
+      lastCursorPoint = pos
+      lastCursorStyle = style
+      link?.send(.cursor(pos, style))
+    }
+  }
+  private static func classifyCursor(_ cursor: NSCursor?) -> CursorStyle {
+    guard let cursor else { return .arrow }
+    if cursor == NSCursor.iBeam || cursor == NSCursor.iBeamCursorForVerticalLayout { return .iBeam }
+    if cursor == NSCursor.pointingHand { return .pointingHand }
+    if cursor == NSCursor.openHand { return .openHand }
+    if cursor == NSCursor.closedHand { return .closedHand }
+    if cursor == NSCursor.crosshair { return .crosshair }
+    if cursor == NSCursor.resizeLeftRight || cursor == NSCursor.resizeLeft
+      || cursor == NSCursor.resizeRight
+    {
+      return .resizeLeftRight
+    }
+    if cursor == NSCursor.resizeUpDown || cursor == NSCursor.resizeUp
+      || cursor == NSCursor.resizeDown
+    {
+      return .resizeUpDown
+    }
+    if cursor == NSCursor.operationNotAllowed { return .notAllowed }
+    return .arrow
+  }
   private func cleanup() {
+    cursorTimer?.invalidate()
+    cursorTimer = nil
     if sharing {
       log.note(.disconnected, run: run)
       if !locked && !paused { listener?.service = .init(name: name, type: NetworkPolicy.service) }

@@ -16,8 +16,8 @@ import SwiftUI
         }
         .onChange(of: phase) {
           if phase != .active { client.release() }
-          if phase == .background { client.disconnect() }
-          if phase == .active && client.target == nil { client.browse() }
+          if phase == .background { client.enterBackground() }
+          if phase == .active { client.enterForeground() }
         }
     }
   }
@@ -31,7 +31,7 @@ struct Root: View {
         Color.black.ignoresSafeArea()
         if client.hasImage, let stream = client.stream, let display = client.display {
           Desktop(client: client, id: stream, screen: display.bounds)
-            .id(stream).ignoresSafeArea()
+            .id(client.viewID).ignoresSafeArea()
             .allowsHitTesting(!client.menu)
             .accessibilityHidden(client.menu)
             .accessibilityAction(named: "Session controls") { client.showMenu() }
@@ -63,7 +63,12 @@ struct Root: View {
     .statusBarHidden(client.target != nil)
     .persistentSystemOverlays(client.target == nil ? .automatic : .hidden)
     .sheet(item: $client.pairing) { mac in PairView(client: client, mac: mac) }
-    .onChange(of: client.presented) { UIApplication.shared.isIdleTimerDisabled = client.presented }
+    .onChange(of: client.presented) {
+      UIApplication.shared.isIdleTimerDisabled = client.presented || client.waitingUSB
+    }
+    .onChange(of: client.target) {
+      UIApplication.shared.isIdleTimerDisabled = client.presented || client.waitingUSB
+    }
   }
 }
 private struct SessionHandle: View {
@@ -88,8 +93,10 @@ private struct SessionHandle: View {
           DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .updating($drag) { value, state, _ in state = value.translation }
             .onEnded { value in
-              left = x + value.translation.width < width / 2
-              fraction = min(0.95, max(0.05, fraction + value.translation.height / height))
+              withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                left = x + value.translation.width < width / 2
+                fraction = min(0.95, max(0.05, fraction + value.translation.height / height))
+              }
             }
         )
         .position(
@@ -102,6 +109,11 @@ struct Chooser: View {
   @ObservedObject var client: Client
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var scheme
+  @State private var showManual = false
+  @State private var manualHost = UserDefaults.standard.string(forKey: "manualHost") ?? ""
+  @State private var manualPort = UserDefaults.standard.string(forKey: "manualPort") ?? ""
+  @State private var manualID = UserDefaults.standard.string(forKey: "manualID") ?? ""
+  @State private var manualCode = ""
   var body: some View {
     ZStack {
       Color(uiColor: .systemGroupedBackground)
@@ -134,6 +146,7 @@ struct Chooser: View {
             Label("Export diagnostics", systemImage: "square.and.arrow.up")
           }
         }
+        Button("Connect by address…", systemImage: "network") { showManual = true }
         Button("Refresh", systemImage: "arrow.clockwise") { client.browse() }
         ForEach(client.remembered.keys.sorted(), id: \.self) { id in
           Button("Forget \(client.remembered[id] ?? id)", role: .destructive) { client.forget(id) }
@@ -142,6 +155,38 @@ struct Chooser: View {
         Image(systemName: "ellipsis").font(.title3.bold()).frame(width: 34, height: 34)
       }
       .accessibilityLabel("Connection options").buttonStyle(.glass).padding(24)
+    }
+    .sheet(isPresented: $showManual) {
+      NavigationStack {
+        Form {
+          Section("Mac Address (LAN / Tailscale)") {
+            TextField("IP or hostname (e.g. 100.64.0.1)", text: $manualHost)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+              .keyboardType(.URL)
+            TextField("Port", text: $manualPort).keyboardType(.numberPad)
+            TextField("8-character Mac ID", text: $manualID)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("32-character pairing code (first time)", text: $manualCode)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+          }
+          Button("Connect") {
+            UserDefaults.standard.set(manualHost, forKey: "manualHost")
+            UserDefaults.standard.set(manualPort, forKey: "manualPort")
+            UserDefaults.standard.set(manualID, forKey: "manualID")
+            showManual = false
+            client.connectManual(
+              host: manualHost, port: UInt16(manualPort) ?? 0, id: manualID,
+              code: manualCode.isEmpty ? nil : manualCode)
+          }
+          .disabled(manualHost.isEmpty || (UInt16(manualPort) ?? 0) == 0 || manualID.count != 8)
+        }
+        .navigationTitle("Connect by Address")
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") { showManual = false }
+          }
+        }
+      }
     }
   }
   private var content: some View {
@@ -271,6 +316,11 @@ struct PairView: View {
       _ uiViewController: DataScannerViewController,
       context: UIViewControllerRepresentableContext<Scanner>
     ) {}
+    static func dismantleUIViewController(
+      _ uiViewController: DataScannerViewController, coordinator: Coordinator
+    ) {
+      uiViewController.stopScanning()
+    }
   }
 #endif
 // This stays inside the desktop hierarchy. Opening settings must not change
@@ -473,6 +523,14 @@ struct Controls: View {
               selection: Binding(get: { client.codec }, set: { client.select(display.id, $0) })
             ) {
               ForEach(Codec.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            Button("Match iPad Display", systemImage: "aspectratio") {
+              let size =
+                (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.size
+                ?? CGSize(width: 1210, height: 834)
+              client.matchIPadDisplay(
+                size: size, highRefresh: display.profile == .highRefresh)
+              client.closeMenu()
             }
           }
         }

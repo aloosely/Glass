@@ -8,6 +8,10 @@ public struct Mapping {
   public init(screen: CGRect, viewport: CGRect, mode: Mode = .fit, focus: CGRect? = nil) {
     self.screen = screen
     self.viewport = viewport
+    guard screen.width > 0, screen.height > 0, viewport.width > 0, viewport.height > 0 else {
+      image = .zero
+      return
+    }
     let target = mode == .focus ? (focus ?? screen).intersection(screen) : screen
     let rect = target.isEmpty ? screen : target
     let x = viewport.width / rect.width
@@ -20,18 +24,24 @@ public struct Mapping {
     clamp()
   }
   public func remote(_ p: CGPoint) -> CGPoint? {
-    guard image.contains(p), viewport.contains(p) else { return nil }
+    guard image.width > 0, image.height > 0, image.contains(p), viewport.contains(p) else {
+      return nil
+    }
     return CGPoint(
       x: screen.minX + (p.x - image.minX) * screen.width / image.width,
       y: screen.minY + (p.y - image.minY) * screen.height / image.height)
   }
   public func local(_ r: CGRect) -> CGRect {
+    guard screen.width > 0, image.width > 0 else { return .zero }
     let s = image.width / screen.width
     return CGRect(
       x: image.minX + (r.minX - screen.minX) * s, y: image.minY + (r.minY - screen.minY) * s,
       width: r.width * s, height: r.height * s)
   }
   public mutating func zoom(_ factor: CGFloat, from a: CGPoint, to b: CGPoint) {
+    guard screen.width > 0, screen.height > 0, viewport.width > 0, viewport.height > 0,
+      image.width > 0, image.height > 0
+    else { return }
     let fit = min(viewport.width / screen.width, viewport.height / screen.height) * screen.width
     let k = min(fit * 10, max(fit, image.width * factor)) / image.width
     image = CGRect(
@@ -64,6 +74,7 @@ extension Mapping {
   // Pan only when the projected pointer enters a margin at the visible edge.
   public mutating func track(_ current: CGPoint?, by delta: CGPoint) -> CGPoint {
     let start = current ?? visibleCenter
+    guard image.width > 0, screen.width > 0 else { return start }
     let scale = screen.width / image.width
     let point = CGPoint(
       x: max(screen.minX, min(screen.maxX - 0.5, start.x + delta.x * scale)),
@@ -96,10 +107,12 @@ public struct ScrollMotion {
   private var speed = CGPoint.zero
   private var last = 0.0
   private var axis = 0
+  private var travel = CGPoint.zero
   public init() {}
   public mutating func begin(at time: Double) {
     last = time
     axis = 0
+    travel = .zero
     speed = .zero
   }
   public mutating func move(by distance: CGPoint, at time: Double) -> CGPoint {
@@ -107,12 +120,16 @@ public struct ScrollMotion {
     last = time
     var delta = distance
     if axis == 0 {
-      if abs(distance.y) > abs(distance.x) * 2 {
-        axis = 1
-      } else if abs(distance.x) > abs(distance.y) * 2 {
-        axis = 2
-      } else {
-        axis = 3
+      travel.x += distance.x
+      travel.y += distance.y
+      if hypot(travel.x, travel.y) >= 4 {
+        if abs(travel.y) > abs(travel.x) * 2 {
+          axis = 1
+        } else if abs(travel.x) > abs(travel.y) * 2 {
+          axis = 2
+        } else {
+          axis = 3
+        }
       }
     }
     if axis == 1 { delta.x = 0 }

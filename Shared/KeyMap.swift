@@ -10,7 +10,8 @@ public enum KeyMap {
     73: 114, 74: 115, 75: 116, 76: 117, 77: 119, 78: 121, 79: 124, 80: 123, 81: 125, 82: 126,
     83: 71,
     84: 75, 85: 67, 86: 78, 87: 69, 88: 76, 89: 83, 90: 84, 91: 85, 92: 86, 93: 87, 94: 88, 95: 89,
-    96: 91, 97: 92, 98: 82, 99: 65,
+    96: 91, 97: 92, 98: 82, 99: 65, 100: 10,
+    104: 105, 105: 107, 106: 113, 107: 106, 108: 64, 109: 79, 110: 80, 111: 90,
     224: 59, 225: 56, 226: 58, 227: 55, 228: 62, 229: 60, 230: 61, 231: 54,
   ]
   public static func mac(_ hid: Int, remap: Int = 0) -> Int? {
@@ -41,12 +42,14 @@ public struct KeyboardState {
   public mutating func press(_ hid: Int, remap: Int) -> Int? {
     guard down[hid] == nil, let code = KeyMap.mac(hid, remap: remap) else { return nil }
     down[hid] = code
-    let shortcut = down.values.contains { [54, 55, 58, 59, 61, 62].contains($0) }
+    let shortcut = down.values.contains { [54, 55, 59, 62].contains($0) }
+    let optionHeld = down.values.contains { [58, 61].contains($0) }
     if shortcut {
       repeating = nil
     } else if !Self.isModifier(hid) {
       switch hid {
-      case 4...39, 42, 44...56, 74...82, 89...99: repeating = code
+      case 42, 74...82: repeating = code
+      case 4...39, 44...56, 89...99: repeating = optionHeld ? nil : code
       default: repeating = nil
       }
     }

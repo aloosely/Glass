@@ -37,10 +37,11 @@ public final class Encoder {
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
       kVTCompressionPropertyKey_ExpectedFrameRate: fps,
-      // Each new stream already starts with a sync frame. Avoid a large
-      // periodic bandwidth spike every second during continuous motion.
-      kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 4,
+      // Each new stream already starts with a sync frame and TCP is reliable.
+      // Use a long safety interval so periodic IDR bursts don't stall pacing.
+      kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 30,
       kVTCompressionPropertyKey_AverageBitRate: bitrate,
+      kVTCompressionPropertyKey_DataRateLimits: [max(bitrate / 8 * 135 / 100, 250_000), 1] as CFArray,
     ]
     try check(VTSessionSetProperties(value, propertyDictionary: properties as CFDictionary))
     // Hardware support varies. A rejected speed hint must not prevent capture.
@@ -65,6 +66,9 @@ public final class Encoder {
     VTSessionSetProperty(
       session, key: kVTCompressionPropertyKey_AverageBitRate,
       value: NSNumber(value: rate))
+    VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_DataRateLimits,
+      value: [max(rate / 8 * 135 / 100, 250_000), 1] as CFArray)
   }
   public func encode(
     _ image: CVPixelBuffer, stream: UUID, number: UInt64, time: CMTime,
@@ -76,15 +80,16 @@ public final class Encoder {
         duration: CMTime(value: 1, timescale: frameRate), frameProperties: nil, infoFlagsOut: nil
       ) { status, _, sample in
         guard status == noErr, let sample, let format = sample.formatDescription,
-          let buffer = sample.dataBuffer
+          let buffer = sample.dataBuffer, buffer.dataLength > 0
         else {
           output(nil)
           return
         }
         var bytes = Data(count: buffer.dataLength)
-        let result = bytes.withUnsafeMutableBytes { ptr in
-          CMBlockBufferCopyDataBytes(
-            buffer, atOffset: 0, dataLength: ptr.count, destination: ptr.baseAddress!)
+        let result = bytes.withUnsafeMutableBytes { ptr -> OSStatus in
+          guard let base = ptr.baseAddress else { return -1 }
+          return CMBlockBufferCopyDataBytes(
+            buffer, atOffset: 0, dataLength: ptr.count, destination: base)
         }
         guard result == 0 else {
           output(nil)
@@ -102,9 +107,11 @@ public final class Decoder {
   private let codec: Codec
   private let size: CGSize
   private let nativeVideo: Bool
-  public init(_ codec: Codec, width: Int, height: Int, nativeVideo: Bool = false) {
+  private let frameRate: Int32
+  public init(_ codec: Codec, width: Int, height: Int, nativeVideo: Bool = false, fps: Int = 60) {
     self.nativeVideo = nativeVideo
     self.codec = codec
+    self.frameRate = Int32(max(30, fps))
     size = CGSize(width: width, height: height)
   }
   deinit { if let session { VTDecompressionSessionInvalidate(session) } }
@@ -143,7 +150,7 @@ public final class Decoder {
       description = d
       sets = frame.sets
     }
-    guard let description, let session else { throw Packet.Failure.invalid }
+    guard let description, let session, !frame.bytes.isEmpty else { throw Packet.Failure.invalid }
     let n = frame.bytes.count
     var block: CMBlockBuffer?
     try check(
@@ -152,13 +159,15 @@ public final class Decoder {
         customBlockSource: nil, offsetToData: 0, dataLength: n, flags: 0, blockBufferOut: &block))
     guard let block else { throw Packet.Failure.invalid }
     try frame.bytes.withUnsafeBytes { ptr in
+      guard let base = ptr.baseAddress else { throw Packet.Failure.invalid }
       try check(
         CMBlockBufferReplaceDataBytes(
-          with: ptr.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: n))
+          with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: n))
     }
     var timing = CMSampleTimingInfo(
-      duration: CMTime(value: 1, timescale: 60),
-      presentationTimeStamp: CMTime(value: Int64(truncatingIfNeeded: frame.number), timescale: 60),
+      duration: CMTime(value: 1, timescale: frameRate),
+      presentationTimeStamp: CMTime(
+        value: Int64(truncatingIfNeeded: frame.number), timescale: frameRate),
       decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     var length = n

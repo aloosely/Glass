@@ -13,6 +13,13 @@ public enum Mode: String, CaseIterable {
 public enum WindowAction: String, Codable, CaseIterable {
   case close, minimize, zoom, left, right, center
 }
+public enum CursorStyle: String, Codable, Equatable {
+  case arrow, iBeam, pointingHand, openHand, closedHand, crosshair, resizeLeftRight, resizeUpDown,
+    notAllowed, hidden
+}
+public enum GestureAction: String, Codable, Equatable {
+  case missionControl, appExpose, spaceLeft, spaceRight, showDesktop
+}
 public enum ButtonPhase: String, Codable { case move, down, up }
 public enum Input: Codable {
   case pen(CGPoint, ButtonPhase, PenSample)
@@ -24,6 +31,7 @@ public enum Input: Codable {
   case text(String, UUID)
   case fieldKey(Int, UUID)
   case window(WindowAction, UUID)
+  case gesture(GestureAction)
   case release
 }
 
@@ -52,6 +60,9 @@ public struct Display: Codable, Identifiable, Equatable {
   public var windowControls: Bool?
   public var textSharing: Bool?
   public var fileSharing: Bool?
+  public var compressedAudio: Bool?
+  public var cursorSync: Bool?
+  public var gestures: Bool?
   // Preserve local work across a quality-only stream replacement. A
   // different display, window or geometry must start with a clean canvas.
   public func continuesView(of previous: Display?) -> Bool {
@@ -108,6 +119,8 @@ public enum Message: Codable {
   case file(UUID, FileEvent)
   case transferred(UUID, UUID, Bool, String?)
   case context(Context)
+  case cursor(CGPoint, CursorStyle)
+  case requestDisplaySize(UUID, Int, Int, Int)
   case input(UUID, Double, Input)
   case requestMenu(UUID, Double, UUID, MenuRequest)
   case menuReply(UUID, UUID, MenuResponse)
@@ -139,14 +152,17 @@ public enum Packet {
   public enum Failure: Error { case invalid }
   public static let limit = 8 * 1024 * 1024
   public func encoded() throws -> Data {
-    var data = Data(count: 4)
+    var data: Data
     switch self {
     case .message(let msg):
-      data.append(0)
-      data.append(try JSONEncoder().encode(msg))
-      guard data.count <= 65540 else { throw Failure.invalid }
+      let payload = try JSONEncoder().encode(msg)
+      guard payload.count + 1 <= 65536 else { throw Failure.invalid }
+      data = Data(capacity: 5 + payload.count)
+      data.append(contentsOf: [0, 0, 0, 0, 0])
+      data.append(payload)
     case .sound(let frame):
-      data.append(2)
+      data = Data(capacity: 29 + frame.payload.count)
+      data.append(contentsOf: [0, 0, 0, 0, frame.compressed ? 3 : 2])
       var stream = frame.stream.uuid
       var index = frame.index.bigEndian
       withUnsafeBytes(of: &stream) { data.append(contentsOf: $0) }
@@ -154,7 +170,9 @@ public enum Packet {
       data.append(frame.payload)
     case .video(let frame):
       guard frame.sets.count <= 3 else { throw Failure.invalid }
-      data.append(1)
+      let setsSize = frame.sets.reduce(0) { $0 + 2 + $1.count }
+      data = Data(capacity: 30 + setsSize + frame.bytes.count)
+      data.append(contentsOf: [0, 0, 0, 0, 1])
       var id = frame.stream.uuid
       withUnsafeBytes(of: &id) { data.append(contentsOf: $0) }
       var n = frame.number.bigEndian
@@ -174,7 +192,7 @@ public enum Packet {
     return data
   }
   public static func decode(_ body: Data) throws -> Packet {
-    guard body.count <= limit else { throw Failure.invalid }
+    guard body.count <= limit, !body.isEmpty else { throw Failure.invalid }
     var offset = 0
     func take(_ n: Int) throws -> Data {
       guard n > 0, n <= body.count - offset else { throw Failure.invalid }
@@ -182,7 +200,10 @@ public enum Packet {
       return body.subdata(in: (body.startIndex + offset)..<(body.startIndex + offset + n))
     }
     func read<T>(_ type: T.Type) throws -> T {
-      try take(MemoryLayout<T>.size).withUnsafeBytes { $0.loadUnaligned(as: T.self) }
+      let size = MemoryLayout<T>.size
+      guard size <= body.count - offset else { throw Failure.invalid }
+      defer { offset += size }
+      return body.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: T.self) }
     }
     switch try read(UInt8.self) {
     case 0 where body.count <= 65536:
@@ -190,7 +211,17 @@ public enum Packet {
     case 2 where body.count <= 16409:
       let id = UUID(uuid: try read(uuid_t.self))
       let time = try read(UInt64.self).bigEndian
-      guard let sound = SoundFrame(stream: id, index: time, payload: try take(body.count - offset))
+      guard
+        let sound = SoundFrame(
+          stream: id, index: time, payload: try take(body.count - offset), compressed: false)
+      else { throw Failure.invalid }
+      return .sound(sound)
+    case 3 where body.count <= 4096:
+      let id = UUID(uuid: try read(uuid_t.self))
+      let time = try read(UInt64.self).bigEndian
+      guard
+        let sound = SoundFrame(
+          stream: id, index: time, payload: try take(body.count - offset), compressed: true)
       else { throw Failure.invalid }
       return .sound(sound)
     case 1:
