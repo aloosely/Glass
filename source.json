@@ -7,18 +7,18 @@
       "developerName": "aloosely",
       "subtitle": "Your Mac on iPad",
       "category": "utilities",
-      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.5.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.5.1/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
       "localizedDescription": "Connect to Glass Host on a paired Mac. Mirror a display, choose a window, navigate with touch or a trackpad, and annotate with Apple Pencil. Requires iPadOS 26 or later and the matching Glass Host on macOS 26 or later. Find Mac setup instructions at github.com/aloosely/Glass.",
       "versions": [
         {
-          "version": "0.5.0",
-          "buildVersion": "6",
+          "version": "0.5.1",
+          "buildVersion": "7",
           "date": "2026-12-24",
-          "size": 1511912,
+          "size": 1547945,
           "minOSVersion": "26.0",
-          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.5.0/Glass.ipa",
-          "sha256": "7d0e7f2ef9c3629a7cd6b803936f38706c73da4b77bf1b6c2e4c13361c05772e",
-          "localizedDescription": "Install Glass Host 0.5.0 on the Mac. Updated frame pacing, separate input and media connections, more precise taps and scrolling, keyboard fixes, Sharp text and presentation timing."
+          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.5.1/Glass.ipa",
+          "sha256": "cf11c6e6b1ff8cfa707a805a5cb744ec2b1c4c342c2fbe74b6c29ab9bc8e9b17",
+          "localizedDescription": "Detailed local diagnostics for input response, capture queues, video delivery and Metal presentation. Use Glass Host 0.5.1."
         }
       ],
       "appPermissions": {
@@ -34,6 +34,6 @@
   "tintColor": "#2370D9",
   "news": [],
   "website": "https://github.com/aloosely/Glass",
-  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.5.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.5.1/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
   "subtitle": "Your Mac on iPad"
 }
