@@ -106,6 +106,14 @@ final class Host: ObservableObject {
   private var expires: Double = 0
   private var timer: Timer?
   private let input = InputRouter()
+  private let log = SessionLog()
+  private var run = UUID()
+  private var encodeTime = Timings(), ackTime = Timings(), axTime = Timings()
+  private var sentAt = [UInt64: Double]()
+  private var replaced = 0, worstStall = 0
+  private var lastBeat = 0.0, lastReport = 0.0, lastPeerReport = 0.0
+  private var rate: Int { quality.rate * (profile == .highRefresh ? 2 : 1) }
+  private var focusRequest = 0
   private let appMenus = AppMenus()
   private var locked = false
   private var current: Display? { screens.first { $0.id == selected } }
@@ -358,7 +366,12 @@ final class Host: ObservableObject {
       sharing = true
       status = "Sharing with iPad"
       lastEcho = now
-      codec = .h264
+      run = UUID()
+      log.note(.connected, run: run)
+      lastBeat = now
+      lastReport = now
+      lastPeerReport = 0
+      codec = .hevc
       profile = .automatic
       quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
       restart()
@@ -371,13 +384,38 @@ final class Host: ObservableObject {
       lastEcho = t
       // Changing the stream identity tears down the active file exchange.
       // Finish or discard the file before sampling for another quality tier.
-      if gate.presented && exchange.phase == .idle && quality.sample(milliseconds: (now - t) * 1000)
-      {
-        restart()
+      let delay = (now - t) * 1000
+      if gate.presented && exchange.phase == .idle {
+        let previous = rate
+        if quality.sample(milliseconds: delay) { restart() }
+        else if previous != rate { capture?.setRate(rate) }
       }
+      if now - lastReport >= 1 {
+        var entry = SessionLog.Entry(run: run)
+        entry.roundTripMS = Int(delay.rounded())
+        entry.encodeP95 = encodeTime.p95()
+        entry.ackP95 = ackTime.p95()
+        entry.axP95 = axTime.p95()
+        entry.targetKbps = rate / 1000
+        entry.hostStallMS = worstStall
+        entry.replaced = replaced
+        log.write(entry)
+        replaced = 0
+        worstStall = 0
+        lastReport = now
+      }
+    case .performance(let id, let sample):
+      guard gate.id == id, now - lastPeerReport >= 0.5 else { return }
+      lastPeerReport = now
+      var entry = SessionLog.Entry(run: run)
+      entry.ipad = sample
+      log.write(entry)
     case .ack(let id, let n):
       guard gate.id == id else { return }
       if !gate.presented && exchange.session == id { filesReady = true }
+      if !gate.presented { log.note(.presented, run: run) }
+      if let start = sentAt[n] { ackTime.add(seconds: now - start) }
+      for k in sentAt.keys where k <= n { sentAt[k] = nil }
       gate.confirm(id)
       capture?.ack(n)
     case .audioEnabled(let id, let requested):
@@ -495,6 +533,14 @@ final class Host: ObservableObject {
       default: break
       }
       input.apply(event, screen: screen.bounds)
+      if case .pointer(_, .up, _, _) = event {
+        focusRequest &+= 1
+        let ticket = focusRequest
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+          guard let self, self.gate.id == id, self.focusRequest == ticket else { return }
+          self.pollFocus()
+        }
+      }
     case .pressControl(let id, let t, let token, let point):
       guard !pressingControl, gate.allows(id, stamp: t, now: now), let source,
         source.choice.id == token,
@@ -533,6 +579,7 @@ final class Host: ObservableObject {
       restart()
     case .refreshVideo(let stream):
       guard gate.id == stream else { return }
+      log.note(.recovery, run: run)
       guard recovery.request(now: now) else {
         end("Video recovery failed.")
         return
@@ -635,19 +682,31 @@ final class Host: ObservableObject {
       restart()
       return
     }
-    if canControl, gate.presented, let screen = current {
-      let context = input.ax.snapshot(screen.bounds)
-      if context != lastContext {
-        if context.window != lastContext.window || context.field != lastContext.field
-          || context.secure != lastContext.secure
-          || context.application != lastContext.application
-        {
-          appMenus.invalidate()
-          input.release()
-        }
-        lastContext = context
-        link.send(.context(context))
+    worstStall = max(worstStall, Int((t - lastBeat - 0.25) * 1000))
+    lastBeat = t
+    pollFocus()
+  }
+  private func pollFocus() {
+    guard canControl, gate.presented, let screen = current else { return }
+    let id = gate.id
+    let start = now
+    input.ax.poll(screen.bounds) { [weak self] context in
+      guard let self, self.gate.id == id, self.sharing, self.canControl,
+            self.current?.bounds == screen.bounds else { return }
+      self.axTime.add(seconds: self.now - start)
+      let previous = self.lastContext
+      guard context != previous else { return }
+      if context.window != previous.window || context.secure != previous.secure
+          || context.application != previous.application {
+        self.appMenus.invalidate()
+        self.input.release()
+      } else if context.field != previous.field {
+        self.appMenus.invalidate()
+        // Clicking into a different field should not end a selection drag.
+        self.input.releaseKeys()
       }
+      self.lastContext = context
+      self.link?.send(.context(context))
     }
   }
   func restart() {
@@ -687,6 +746,8 @@ final class Host: ObservableObject {
         }
         announced.allowsWindows = allowWindows
         announced.stylus = canControl
+        announced.directTyping = canControl
+        announced.diagnostics = true
         if profile == .highRefresh && (source != nil || !screen.supportsHighRefresh) {
           profile = .automatic
         }
@@ -729,7 +790,7 @@ final class Host: ObservableObject {
         }
         let capture = try Capture(
           id: id, source: captureSource, width: w, height: h, codec: codec,
-          rate: profile == .highRefresh ? quality.rate * 2 : quality.rate,
+          rate: rate,
           fps: profile.frameRate, sound: audio
         ) { [weak self] frame in
           DispatchQueue.main.async {
@@ -738,9 +799,18 @@ final class Host: ObservableObject {
               self.end("Capture interrupted")
               return
             }
+            self.sentAt[frame.number] = self.now
             self.link?.write(.video(frame))
           }
         }
+        capture.measured = { [weak self] time, count in
+          DispatchQueue.main.async {
+            guard let self, self.gate.id == id else { return }
+            self.encodeTime.add(seconds: time)
+            self.replaced += count
+          }
+        }
+        log.note(.stream, run: run)
         self.capture = capture
         link?.send(.stream(id, announced, screens, codec, w, h, canControl))
         try await capture.start()
@@ -749,12 +819,17 @@ final class Host: ObservableObject {
             "\(source.map { $0.choice.application + " window · View only" } ?? screen.name) · \(codec.rawValue) · \(w) × \(h)"
         }
       } catch {
-        if self.gate.id == id { self.end("Capture failed. Check Screen Recording and relaunch.") }
+        guard self.gate.id == id else { return }
+        if codec == .hevc {
+          codec = .h264
+          restart()
+        } else { self.end("Capture failed. Check Screen Recording and relaunch.") }
       }
     }
   }
   private func resetStream() {
     filesReady = false
+    sentAt.removeAll()
     exchange.detach()
     gate = StreamGuard()
     applications = ApplicationList()
@@ -770,6 +845,12 @@ final class Host: ObservableObject {
     capture = nil
   }
   private func cleanup() {
+    if sharing { log.note(.disconnected, run: run) }
+    encodeTime = Timings()
+    ackTime = Timings()
+    axTime = Timings()
+    worstStall = 0
+    replaced = 0
     bridge?.stop()
     bridge = nil
     link = nil

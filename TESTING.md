@@ -84,6 +84,13 @@ The development-signed host, simulator app with its UI test bundle and unsigned 
 * The dedicated iPad simulator reached boot readiness, but `simctl install` of the isolated client timed out at 90 seconds. The simulator was shut down. A standalone diagnostic also stalled during runtime loading. No new presentation result or device pairing was recorded. The earlier successful live desktop runs belong to the earlier client.
 * No Mac desktop input, user clipboard, real audio, physical USB device or virtual screen was exercised. Confirm each opt-in feature separately on the intended hardware. For window buttons check occlusion, focus changes and duplicate window titles. For audio check that disconnect, window mode and either peer turning audio off stop playback. For the extended desktop verify removal and restoration after sleep.
 
+## 0.4.0 responsiveness preview
+
+* 53 Swift tests passed on the M4. A synthetic video-range red patch was encoded and decoded with H.264 and HEVC. Both retained the 709 matrix and all three native YCbCr samples within four code values. No colorimeter or physical OLED comparison was made.
+* The Mac probe used its own changing panel for three HEVC streams and an H.264 return stream. Six alternating decoded colors were confirmed in each. The mock USB socket and TLS transfer also passed. The simulator target compiled. This run did not boot the simulator or pair with a desktop.
+* Tests cover finger motion thresholds, scrolling at 60 and 120 Hz, zoom behavior, IME commit decisions, field key packet transport, bitrate changes without resizing, log rotation and metric serialization. The report reader was checked with synthetic current and previous sessions and an incomplete line.
+* For a hardware check, use a disposable document. Tap a text field and type, delete, press Return and dismiss the keyboard. Try Scribble separately. Tap small controls, stop a scroll with a touch, zoom and pan, then open the sliders button. Check the [session report](IMPLEMENTATION.md#session-diagnostics) after disconnect. Changes in measured responsiveness are unconfirmed until a real session is available.
+
 ## Performance
 
 The [original M4 probe](Research/README.md#local-encoder-experiment) measured synthetic submission-to-encoder-callback times. At 2420 × 1566 H.264 median was 8.39 ms and p95 was 8.85 ms. HEVC median was 9.01 ms and p95 was 9.40 ms. These exclude capture, input, radio transport, decoding, compositing and scan-out. Reproduction commands and the 1920-pixel comparison remain in the study. No M3 or iPad performance is inferred.

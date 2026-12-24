@@ -29,8 +29,16 @@ public struct Quality {
     level = baseline
   }
   public var width: Int { [2420, 1920, 1440, 1080][level] }
-  public var rate: Int { [20, 14, 8, 5][level] * 1_000_000 }
+  // Start conservatively. Use bandwidth headroom for detail before resizing.
+  private var budget = 1
+  private var good = 0
+  public var rate: Int {
+    [[16, 24, 34], [10, 15, 21], [6, 8, 11], [3, 5, 6]][level][budget] * 1_000_000
+  }
   public mutating func sample(milliseconds: Double) -> Bool {
+    good = milliseconds < 35 ? good + 1 : 0
+    if good >= 12 { budget = min(2, budget + 1); good = 0 }
+    if milliseconds > 65 { budget = max(0, budget - 1) }
     slow = milliseconds > 95 ? slow + 1 : 0
     fast = milliseconds < 40 ? fast + 1 : 0
     if slow >= 6, level < 3 {

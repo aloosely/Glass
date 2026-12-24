@@ -134,6 +134,7 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
     stream = UUID()
     acknowledged = 0
     let id = stream
+    let codec: Codec = stage < 3 ? .hevc : .h264
     let desktop = Display(1, "Probe", CGRect(origin: .zero, size: window.frame.size))
     var source = desktop
     source.profile = stage >= 2 ? .economy : .automatic
@@ -142,7 +143,7 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
     Task { @MainActor in
       do {
         let capture = try Capture(
-          id: id, source: .window(window), width: 480, height: 300, codec: .h264,
+          id: id, source: .window(window), width: 480, height: 300, codec: codec,
           rate: 2_000_000, fps: source.profile!.frameRate
         ) { frame in
           DispatchQueue.main.async {
@@ -155,7 +156,7 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
           }
         }
         self.capture = capture
-        connection?.send(.stream(id, source, [desktop], .h264, 480, 300, false))
+        connection?.send(.stream(id, source, [desktop], codec, 480, 300, false))
         try await capture.start()
       } catch { finish("Capture failed: \(error)") }
     }

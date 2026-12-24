@@ -43,56 +43,106 @@ final class Accessibility {
   private var context = Context()
   private var pid: pid_t?
   func reset() {
+    revision &+= 1
     window = nil
     field = nil
     pid = nil
     context = Context()
+  }
+  private var revision = 0
+  private let worker = DispatchQueue(label: "glass.focus", qos: .userInitiated)
+  private var polling = false
+
+  // Poll slow AX clients away from video and event delivery. Only the main
+  // queue owns the published window/field tokens. Discard stale observations.
+  func poll(_ screen: CGRect, completion: @escaping (Context) -> Void) {
+    guard !polling, let front = NSWorkspace.shared.frontmostApplication else { return }
+    let version = revision
+    let process = front.processIdentifier
+    let name = front.localizedName ?? "Mac"
+    polling = true
+    worker.async {
+      let result = Self.read(screen, process, name)
+      DispatchQueue.main.async {
+        self.polling = false
+        guard self.revision == version, AXIsProcessTrusted(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == process else { return }
+        completion(self.accept(result, pid: process))
+      }
+    }
+  }
+  private struct Observation {
+    var value = Context()
+    var window: AXUIElement?
+    var field: AXUIElement?
+  }
+  private static func read(_ screen: CGRect, _ pid: pid_t, _ name: String) -> Observation {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.035)
+    var result = Observation()
+    if let w = app.child(kAXFocusedWindowAttribute), let rect = w.rect, rect.intersects(screen) {
+      result.window = w
+      result.value.frame = rect
+      let buttons = [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute]
+        .compactMap { w.child($0)?.rect }
+      if !buttons.isEmpty { result.value.controls = buttons.reduce(CGRect.null) { $0.union($1) } }
+      if let f = app.child(kAXFocusedUIElementAttribute) {
+        result.value.secure = (f.value(kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole
+        if !result.value.secure {
+          result.field = f
+          if let role = f.value(kAXRoleAttribute) as? String,
+            [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) {
+            result.value.editable = f.rect
+            result.value.caret = f.insertion
+          }
+        }
+      }
+    }
+    if !result.value.secure {
+      result.value.application = name
+      if let bar = app.child(kAXMenuBarAttribute)?.rect, screen.intersects(bar) {
+        result.value.menuBar = bar.intersection(screen)
+      }
+    }
+    return result
+  }
+  private func accept(_ sample: Observation, pid: pid_t) -> Context {
+    revision &+= 1
+    var next = sample.value
+    if let w = sample.window {
+      let same = self.pid == pid && window.map { CFEqual($0, w) } == true
+      next.window = same ? context.window : UUID()
+      if let f = sample.field {
+        next.field = same && field.map { CFEqual($0, f) } == true ? context.field ?? UUID() : UUID()
+      }
+    }
+    window = sample.window
+    field = sample.field
+    self.pid = pid
+    context = next
+    return next
   }
   func snapshot(_ screen: CGRect) -> Context {
     guard AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication else {
       reset()
       return context
     }
-    let app = AXUIElementCreateApplication(front.processIdentifier)
-    AXUIElementSetMessagingTimeout(app, 0.035)
-    var result = Context()
-    if let w = app.child(kAXFocusedWindowAttribute), let rect = w.rect, rect.intersects(screen) {
-      result.frame = rect
-      let same = window.map { CFEqual($0, w) } == true && pid == front.processIdentifier
-      result.window = same ? context.window : UUID()
-      window = w
-      pid = front.processIdentifier
-      let buttons = [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute]
-        .compactMap { w.child($0)?.rect }
-      if !buttons.isEmpty { result.controls = buttons.reduce(CGRect.null) { $0.union($1) } }
-      if let f = app.child(kAXFocusedUIElementAttribute) {
-        let role = f.value(kAXRoleAttribute) as? String
-        result.secure = (f.value(kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole
-        if !result.secure {
-          result.field =
-            same && field.map({ CFEqual($0, f) }) == true ? context.field ?? UUID() : UUID()
-          field = f
-          if [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role ?? "") {
-            result.editable = f.rect
-            result.caret = f.insertion
-          }
-        } else {
-          field = nil
-        }
-      } else {
-        field = nil
-      }
-    } else {
-      reset()
-    }
-    if !result.secure {
-      result.application = front.localizedName ?? "Mac"
-      if let bar = app.child(kAXMenuBarAttribute)?.rect, screen.intersects(bar) {
-        result.menuBar = bar.intersection(screen)
-      }
-    }
-    context = result
-    return result
+    let process = front.processIdentifier
+    return accept(Self.read(screen, process, front.localizedName ?? "Mac"), pid: process)
+  }
+
+  // A keystroke only needs the exact target, not every traffic light and menu.
+  func matches(_ token: UUID, screen: CGRect) -> Bool {
+    guard token == context.field, !context.secure, let field, let window, let pid,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.025)
+    guard let current = app.child(kAXFocusedWindowAttribute), CFEqual(current, window),
+          current.rect?.intersects(screen) == true,
+          let target = app.child(kAXFocusedUIElementAttribute), CFEqual(target, field),
+          (target.value(kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    return true
   }
   func perform(_ action: WindowAction, token: UUID, screen: CGRect) {
     guard snapshot(screen).window == token, let w = window, let frame = context.frame else {

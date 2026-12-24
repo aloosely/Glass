@@ -24,7 +24,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   private var clicks = 1
   private var anchor = CGPoint.zero
   private var motion: CADisplayLink?
-  private var velocity = CGPoint.zero
+  private var impulse = ScrollMotion()
+  private var panScroll = false
+  private var pinchSession = false
+  private var cancelledCoast = false
   private var wheel = CGPoint.zero
   private var panel: UIView?
   private var windowToken: UUID?
@@ -39,7 +42,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   private var pinching = false
   private var trackpad: Bool { client.control && client.trackpad }
   private var scrollDirection: CGFloat { client.invertScroll ? -1 : 1 }
-  lazy var editor = UITextView()
+  lazy var editor = RemoteEditor()
+  let draftAction = UIButton(type: .system)
+  let entryStatus = UILabel()
+  var draft = false
+  var commitScheduled = false
   var editing: UUID?
   var autoOffer: Date?
   var latch = Set<Int>()
@@ -97,13 +104,18 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     scroll.allowedScrollTypesMask = .all
     scroll.maximumNumberOfTouches = 0
     addGestureRecognizer(scroll)
-    let restore = UITapGestureRecognizer(target: self, action: #selector(fit))
-    restore.numberOfTouchesRequired = 2
-    restore.numberOfTapsRequired = 2
-    addGestureRecognizer(restore)
+    let secondary = UITapGestureRecognizer(target: self, action: #selector(secondaryTap))
+    secondary.numberOfTouchesRequired = 2
+    secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    addGestureRecognizer(secondary)
     let magnify = UITapGestureRecognizer(target: self, action: #selector(magnified))
     magnify.numberOfTouchesRequired = 3
     addGestureRecognizer(magnify)
+    // Multi-finger gestures must never delay a completed single tap.
+    for gesture in [pinch, pan, menu, secondary, magnify] as [UIGestureRecognizer] {
+      gesture.delaysTouchesBegan = false
+      gesture.delaysTouchesEnded = false
+    }
     if client.control { configureText() }
     NotificationCenter.default.addObserver(
       self, selector: #selector(accessoryChanged), name: .GCKeyboardDidConnect, object: nil)
@@ -112,7 +124,8 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     NotificationCenter.default.addObserver(
       self, selector: #selector(accessoryChanged), name: .GCMouseDidDisconnect, object: nil)
     NotificationCenter.default.addObserver(
-      self, selector: #selector(lostFocus), name: UIWindow.didResignKeyNotification, object: nil)
+      self, selector: #selector(windowLostKey(_:)), name: UIWindow.didResignKeyNotification,
+      object: nil)
   }
   required init?(coder: NSCoder) { fatalError() }
   override var canBecomeFirstResponder: Bool { true }
@@ -124,6 +137,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     client.stream == id && client.presented && client.markup == nil && !client.menu
       && window?.isKeyWindow == true
   }
+  @objc private func windowLostKey(_ notification: Notification) {
+    guard let lost = notification.object as? UIWindow, lost === window else { return }
+    lostFocus()
+  }
   @objc func lostFocus() { if client.stream == id { client.release() } }
   @objc func accessoryChanged() {
     lostFocus()
@@ -133,6 +150,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     motion?.invalidate()
     motion = nil
     touch = nil
+    autoOffer = nil
     held = false
     drawing = false
     keys.reset()
@@ -164,6 +182,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     }
     if field != client.context.field {
       if editing != nil { finishEditor() }
+      keyboardButton.isHidden = true
       field = client.context.field
     }
     if active != live {
@@ -174,16 +193,21 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       }
     }
     if !trackpad { cursor = nil }
+    if editing != nil { setNeedsLayout() }
     if request != client.keyboardRequest {
       request = client.keyboardRequest
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.openEditor() }
+      let scribble = client.requestDraft
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        self?.beginEntry(draft: scribble)
+      }
     }
-    if let date = autoOffer, Date().timeIntervalSince(date) < 1,
+    if let date = autoOffer, (0.06...1).contains(Date().timeIntervalSince(date)), touch == nil,
       let fieldBox = client.context.editable, fieldBox.contains(origin),
       GCKeyboard.coalesced == nil, editing == nil, live
     {
       autoOffer = nil
-      if client.controls.autoKeyboard == true, client.context.field != nil, !client.context.secure {
+      if client.controls.autoKeyboard != false, client.context.field != nil, !client.context.secure
+      {
         openEditor()
       } else {
         offerKeyboard()
@@ -247,7 +271,36 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     resetMap()
     if trackpad { showCursor() }
   }
+  @objc func secondaryTap(_ g: UITapGestureRecognizer) {
+    guard live, client.control, editing == nil, !pinching, g.state == .ended,
+      let p = trackpad ? cursor : map?.remote(g.location(in: self))
+    else { return }
+    client.send(.pointer(p, .down, right: true, count: 1))
+    client.send(.pointer(p, .up, right: true, count: 1))
+    feedback(p)
+  }
+  private func feedback(_ point: CGPoint) {
+    guard let local = map?.cursorLocation(point) else { return }
+    let ring = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+    ring.center = local
+    ring.isUserInteractionEnabled = false
+    ring.layer.cornerRadius = 16
+    ring.layer.borderWidth = 2
+    ring.layer.borderColor = UIColor.white.cgColor
+    ring.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.34)
+    addSubview(ring)
+    UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+      if !UIAccessibility.isReduceMotionEnabled { ring.transform = .init(scaleX: 1.42, y: 1.42) }
+      ring.alpha = 0
+    } completion: { _ in
+      ring.removeFromSuperview()
+    }
+  }
   @objc func magnified(_ g: UITapGestureRecognizer) {
+    if map?.canPan == true {
+      fit()
+      return
+    }
     let p = g.location(in: self)
     map?.zoom(2.5, from: p, to: CGPoint(x: bounds.midX, y: bounds.midY))
     if trackpad { showCursor() }
@@ -260,6 +313,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   @objc func pinched(_ g: UIPinchGestureRecognizer) {
     let p = g.location(in: self)
     pinching = g.state == .began || g.state == .changed
+    if pinching { pinchSession = true }
     if g.state == .changed {
       map?.zoom(g.scale, from: p, to: p)
       if trackpad { showCursor() }
@@ -268,22 +322,30 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   }
   @objc func panned(_ g: UIPanGestureRecognizer) {
     let p = g.location(in: self)
-    if g.state == .began { anchor = p }
-    if g.state == .changed {
-      if trackpad {
-        if live && !pinching && editing == nil && panel == nil {
-          showCursor()
-          if let cursor {
-            client.send(
-              .scroll(
-                cursor, (p.x - anchor.x) * scrollDirection, (p.y - anchor.y) * scrollDirection))
-          }
-        }
+    if g.state == .began {
+      let travel = g.translation(in: self)
+      anchor = CGPoint(x: p.x - travel.x, y: p.y - travel.y)
+      pinchSession = pinching
+      panScroll = client.control && (trackpad || map?.canPan == false)
+      if trackpad { showCursor() }
+      if let target = trackpad ? cursor : map?.remote(anchor) {
+        wheel = target
       } else {
+        panScroll = false
+      }
+      impulse.begin(at: CACurrentMediaTime() - 1.0 / 60)
+    }
+    if g.state == .began || g.state == .changed {
+      if panScroll && !pinchSession {
+        if live && editing == nil && panel == nil {
+          scroll(delta: CGPoint(x: p.x - anchor.x, y: p.y - anchor.y), at: CACurrentMediaTime())
+        }
+      } else if !trackpad {
         map?.zoom(1, from: anchor, to: p)
       }
       anchor = p
     }
+    if g.state == .ended && panScroll && !pinchSession { beginCoast(at: CACurrentMediaTime()) }
   }
   @objc func scrolled(_ g: UIPanGestureRecognizer) {
     guard live, editing == nil, panel == nil else { return }
@@ -344,12 +406,19 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       self.panel = nil
       return
     }
+    let wasDrafting = editing != nil && (draft || editor.markedTextRange != nil)
+    let offset = renderer.transform.ty
     if editing != nil {
+      if wasDrafting {
+        if draft && editor.text.isEmpty { finishEditor() }
+        return
+      }
+      flushText()
       finishEditor()
-      return
     }
     keyboardButton.isHidden = true
     autoOffer = nil
+    cancelledCoast = motion != nil
     motion?.invalidate()
     motion = nil
     if touch?.type == .pencil && t.type == .direct { return }
@@ -363,7 +432,8 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     tracking = trackpad && t.type == .direct
     movedPointer = false
     if tracking { showCursor() }
-    guard let p = tracking ? cursor : map?.remote(start) else { return }
+    let onImage = CGPoint(x: start.x, y: start.y - offset)
+    guard let p = tracking ? cursor : map?.remote(onImage) else { return }
     origin = p
     touch = t
     clicks = min(2, max(1, t.tapCount))
@@ -372,7 +442,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     right = event?.buttonMask.contains(.secondary) == true
     title = nil
     resize = false
-    velocity = .zero
+    impulse.begin(at: t.timestamp)
     drawing =
       t.type == .pencil && client.controls.pencilPressure == true && client.display?.stylus == true
     if drawing {
@@ -440,11 +510,14 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       return
     }
     if !held && !scrolling {
-      guard hypot(p.x - start.x, p.y - start.y) > 6 else { return }
-      if title != nil || resize || t.timestamp - startTime > client.controls.delay || clicks > 1 {
-        press()
-      } else {
-        scrolling = true
+      switch FingerMotion.resolve(
+        distance: hypot(p.x - start.x, p.y - start.y),
+        elapsed: t.timestamp - startTime, delay: client.controls.delay,
+        handle: title != nil || resize, clicks: clicks)
+      {
+      case .pending: return
+      case .drag: press()
+      case .scroll: scrolling = true
       }
     }
     if held {
@@ -452,9 +525,8 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     } else {
       let dx = p.x - last.x
       let dy = p.y - last.y
-      velocity = CGPoint(x: dx * scrollDirection, y: dy * scrollDirection)
       wheel = origin
-      client.send(.scroll(origin, velocity.x * 1.5, velocity.y * 1.5))
+      scroll(delta: CGPoint(x: dx, y: dy), at: t.timestamp)
     }
     last = p
   }
@@ -464,9 +536,14 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     pointer.isHidden = true
     let p = t.preciseLocation(in: self)
     let dt = t.timestamp - startTime
+    if cancelledCoast && !held && !scrolling && !movedPointer && dt < 0.32 {
+      tracking = false
+      if trackpad { showCursor() }
+      return
+    }
     if client.pressControls, client.display?.window != nil {
       held = false
-      if dt < 0.45 && hypot(p.x - start.x, p.y - start.y) < 6 && !scrolling && !right {
+      if dt < 0.5 && hypot(p.x - start.x, p.y - start.y) < 10 && !scrolling && !right {
         client.pressWindowControl(origin)
       }
       return
@@ -490,16 +567,12 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       return
     }
     if scrolling {
-      if hypot(velocity.x, velocity.y) > 3 {
-        let m = CADisplayLink(target: self, selector: #selector(coast))
-        motion = m
-        m.preferredFramesPerSecond = 60
-        m.add(to: .main, forMode: .common)
-      }
+      beginCoast(at: t.timestamp)
       return
     }
-    if !held {
-      if dt >= 0.45 {
+    let tap = !held
+    if tap {
+      if dt >= 0.5 {
         right = true
         clicks = 1
       } else if client.control, let bar = client.context.menuBar, bar.contains(origin),
@@ -508,7 +581,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
         client.showMenu(commands: true)
         return
       } else if let controls = client.context.controls, let id = client.context.window,
-        map?.local(controls).insetBy(dx: -14, dy: -14).contains(start) == true
+        map?.local(controls).insetBy(dx: -8, dy: -10).contains(start) == true
       {
         showWindow(id)
         return
@@ -517,32 +590,46 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
         return
       }
       press()
+      if client.control { feedback(origin) }
     }
-    client.send(
-      .pointer(map?.remote(p) ?? map?.remote(last) ?? origin, .up, right: right, count: clicks))
+    let destination = tap ? origin : (map?.remote(p) ?? map?.remote(last) ?? origin)
+    client.send(.pointer(destination, .up, right: right, count: clicks))
     held = false
     if let title, dt < 0.38, abs(p.x - start.x) > bounds.width * 0.18,
       abs(p.y - start.y) < abs(p.x - start.x) * 0.55
     {
       client.send(.window(p.x > start.x ? .right : .left, title))
     }
-    if t.type == .direct && !right && dt < 0.45 && hypot(p.x - start.x, p.y - start.y) < 6 {
+    if tap && client.control && !right && dt < 0.5 {
       autoOffer = Date()
-      sync()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.sync() }
     }
   }
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     if let touch, touches.contains(touch) { client.release() }
   }
+  private func scroll(delta: CGPoint, at time: Double) {
+    let movement = impulse.move(by: delta, at: time)
+    let gain = scrollDirection * min(1.8, screen.width / max(1, map?.image.width ?? screen.width))
+    client.send(.scroll(wheel, movement.x * gain, movement.y * gain))
+  }
+  private func beginCoast(at time: Double) {
+    guard live, client.control else { return }
+    motion?.invalidate()
+    impulse.end(at: time)
+    let m = CADisplayLink(target: self, selector: #selector(coast))
+    motion = m
+    m.preferredFramesPerSecond = 60
+    m.add(to: .main, forMode: .common)
+  }
   @objc func coast() {
-    velocity.x *= 0.89
-    velocity.y *= 0.89
-    guard live, hypot(velocity.x, velocity.y) > 0.7 else {
+    guard live, let delta = impulse.coast(at: CACurrentMediaTime()) else {
       motion?.invalidate()
       motion = nil
       return
     }
-    client.send(.scroll(wheel, velocity.x, velocity.y))
+    let gain = scrollDirection * min(1.8, screen.width / max(1, map?.image.width ?? screen.width))
+    client.send(.scroll(wheel, delta.x * gain, delta.y * gain))
   }
   private func offerKeyboard() {
     guard let r = client.context.caret ?? client.context.editable, let rect = map?.local(r) else {

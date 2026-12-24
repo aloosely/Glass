@@ -128,6 +128,7 @@ public struct ControlPreferences: Codable, Equatable {
   public var pencilPressure: Bool?
   public var pointerSpeed: Double?
   public var autoKeyboard: Bool?
+  public var sendDiagnostics: Bool?
   public var dragDelay: Double?
   public var gain: Double { min(2, max(0.4, pointerSpeed ?? 1)) }
   public var delay: Double { min(0.4, max(0.12, dragDelay ?? 0.23)) }

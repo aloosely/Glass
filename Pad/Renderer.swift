@@ -118,7 +118,7 @@ struct Desktop: UIViewRepresentable {
       return CGImage(
         width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
         bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format, provider: provider,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: format, provider: provider,
         decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
@@ -133,6 +133,7 @@ struct Desktop: UIViewRepresentable {
   // The view retains one decoded buffer. Core Image scales and letterboxes it in
   // a Metal command buffer only when a frame or the local transform changes.
   final class Renderer: MTKView, MTKViewDelegate {
+    private let space = CGColorSpace(name: CGColorSpace.sRGB)!
     private let ci: CIContext
     private let commands: MTLCommandQueue
     private let slots = DispatchSemaphore(value: 2)
@@ -142,11 +143,13 @@ struct Desktop: UIViewRepresentable {
     var mapping: Mapping? { didSet { setNeedsDisplay() } }
     init() {
       let gpu = MTLCreateSystemDefaultDevice()!
-      ci = CIContext(mtlDevice: gpu, options: [.cacheIntermediates: false])
+      ci = CIContext(
+        mtlDevice: gpu, options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
       commands = gpu.makeCommandQueue()!
       super.init(frame: .zero, device: gpu)
       delegate = self
       framebufferOnly = false
+      (layer as? CAMetalLayer)?.colorspace = space
       isPaused = true
       enableSetNeedsDisplay = true
       isUserInteractionEnabled = false
@@ -162,7 +165,7 @@ struct Desktop: UIViewRepresentable {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { setNeedsDisplay() }
     private func composite(_ size: CGSize) -> CIImage? {
       guard let mapping, let latest, bounds.width > 0, bounds.height > 0 else { return nil }
-      let src = CIImage(cvPixelBuffer: latest)
+      let src = CIImage(cvPixelBuffer: latest, options: [.colorSpace: space])
       let r = mapping.image
       let x = size.width / bounds.width
       let y = size.height / bounds.height
@@ -186,11 +189,12 @@ struct Desktop: UIViewRepresentable {
       }
       guard let drawable = currentDrawable, let command = commands.makeCommandBuffer() else {
         slots.signal()
+        setNeedsDisplay()
         return
       }
       ci.render(
         image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
-        colorSpace: CGColorSpaceCreateDeviceRGB())
+        colorSpace: space)
       let frame = number
       command.addCompletedHandler { [weak self, slots] buffer in
         slots.signal()

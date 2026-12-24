@@ -10,6 +10,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private let queue = DispatchQueue(label: "glass.capture", qos: .userInteractive)
   private var stream: SCStream?
   private var latest: CMSampleBuffer?
+  private let flightLimit: UInt64
+  private var skipped = 0
   private var submitted: UInt64 = 0
   private var acknowledged: UInt64 = 0
   private var active = true
@@ -24,6 +26,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     sound: ((SoundFrame) -> Void)? = nil,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
+    flightLimit = fps > 60 ? 3 : 2
     self.sound = sound
     self.id = id
     self.output = output
@@ -35,6 +38,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     c.queueDepth = 3
     c.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
     c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    c.colorSpaceName = CGColorSpace.sRGB
+    c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
     c.showsCursor = false
     c.capturesAudio = sound != nil
     c.excludesCurrentProcessAudio = true
@@ -79,9 +84,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         as? [[SCStreamFrameInfo: Any]],
       let status = info.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue
     else { return }
+    if latest != nil { skipped += 1 }
     latest = sampleBuffer
     pump()
   }
+  func setRate(_ rate: Int) {
+    queue.async { if self.active { self.encoder.setRate(rate) } }
+  }
+  var measured: ((Double, Int) -> Void)?
   func ack(_ n: UInt64) {
     queue.async {
       guard n > self.acknowledged, n <= self.submitted else { return }
@@ -90,13 +100,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
   }
   private func pump() {
-    guard active, submitted - acknowledged < 3, let sample = latest, let image = sample.imageBuffer
+    guard active, submitted - acknowledged < flightLimit, let sample = latest, let image = sample.imageBuffer
     else { return }
     latest = nil
     submitted += 1
     do {
-      try encoder.encode(
-        image, stream: id, number: submitted, time: sample.presentationTimeStamp, output: output)
+      let start = ProcessInfo.processInfo.systemUptime
+      let dropped = skipped
+      skipped = 0
+      try encoder.encode(image, stream: id, number: submitted, time: sample.presentationTimeStamp) {
+        [measured, output] frame in
+        measured?(ProcessInfo.processInfo.systemUptime - start, dropped)
+        output(frame)
+      }
     } catch { output(nil) }
   }
 }

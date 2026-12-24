@@ -40,6 +40,9 @@ struct HostPanel: View {
           Circle().fill(host.sharing ? Color.green : Color.secondary).frame(width: 8, height: 8)
           Text(host.status).foregroundStyle(.secondary)
         }
+        Button("Show diagnostics", systemImage: "waveform.path.ecg") {
+          NSWorkspace.shared.open(SessionLog.directory)
+        }.disabled(!FileManager.default.fileExists(atPath: SessionLog.directory.path))
         if host.sharing || host.code != nil {
           Button(host.sharing ? "Stop sharing" : "Cancel pairing", role: .destructive) {
             host.stop()

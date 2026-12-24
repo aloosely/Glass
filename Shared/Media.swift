@@ -29,6 +29,9 @@ public final class Encoder {
     session = value
     let properties: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: true,
+      kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
+      kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_sRGB,
+      kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
       kVTCompressionPropertyKey_ExpectedFrameRate: fps,
       kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
@@ -38,6 +41,11 @@ public final class Encoder {
     try check(VTCompressionSessionPrepareToEncodeFrames(value))
   }
   deinit { VTCompressionSessionInvalidate(session) }
+  public func setRate(_ rate: Int) {
+    guard rate > 0 else { return }
+    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+                         value: NSNumber(value: rate))
+  }
   public func encode(
     _ image: CVPixelBuffer, stream: UUID, number: UInt64, time: CMTime,
     output: @escaping (VideoFrame?) -> Void
@@ -73,7 +81,9 @@ public final class Decoder {
   private var sets: [Data] = []
   private let codec: Codec
   private let size: CGSize
-  public init(_ codec: Codec, width: Int, height: Int) {
+  private let nativeVideo: Bool
+  public init(_ codec: Codec, width: Int, height: Int, nativeVideo: Bool = false) {
+    self.nativeVideo = nativeVideo
     self.codec = codec
     size = CGSize(width: width, height: height)
   }
@@ -91,7 +101,7 @@ public final class Decoder {
       else { throw Packet.Failure.invalid }
       var next: VTDecompressionSession?
       let attrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferPixelFormatTypeKey: nativeVideo ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
         kCVPixelBufferMetalCompatibilityKey: true,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
       ]
@@ -105,6 +115,9 @@ public final class Decoder {
           imageBufferAttributes: attrs as CFDictionary, outputCallback: nil,
           decompressionSessionOut: &next))
       if let session { VTDecompressionSessionInvalidate(session) }
+      if let next {
+        VTSessionSetProperty(next, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+      }
       session = next
       description = d
       sets = frame.sets

@@ -59,8 +59,14 @@ final class InputRouter {
         keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true)
       repeatEvent?.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
       post(repeatEvent)
+    case .fieldKey(let code, let token):
+      guard [36, 48, 51, 53, 123, 124, 125, 126].contains(code),
+            ax.matches(token, screen: screen) else { return }
+      for down in [true, false] {
+        post(CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down))
+      }
     case .text(let text, let token):
-      guard !text.isEmpty, text.utf16.count <= 4096, ax.snapshot(screen).field == token else {
+      guard !text.isEmpty, text.utf16.count <= 4096, ax.matches(token, screen: screen) else {
         return
       }
       for ch in text {
@@ -120,6 +126,9 @@ final class InputRouter {
           mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
           mouseCursorPosition: last, mouseButton: right ? .right : .left))
     }
+    releaseKeys()
+  }
+  func releaseKeys() {
     for k in Array(held) {
       held.remove(k)
       post(CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: false))

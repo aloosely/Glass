@@ -64,3 +64,15 @@ public struct KeyboardState {
     repeating = nil
   }
 }
+
+public enum KeyboardCommit: Equatable {
+  case text(String), key(Int), wait, draft
+  public static func resolve(_ string: String, marked: Bool) -> Self {
+    if marked || string.isEmpty { return .wait }
+    if string == "\n" || string == "\r" { return .key(36) }
+    if string == "\t" { return .key(48) }
+    guard string.utf16.count <= 4096,
+      string.allSatisfy({ String($0).utf16.count <= 20 }) else { return .draft }
+    return .text(string)
+  }
+}

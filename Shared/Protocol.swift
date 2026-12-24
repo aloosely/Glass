@@ -21,6 +21,7 @@ public enum Input: Codable {
   case key(Int, Bool)
   case repeatKey(Int)
   case text(String, UUID)
+  case fieldKey(Int, UUID)
   case window(WindowAction, UUID)
   case release
 }
@@ -36,6 +37,8 @@ public struct Display: Codable, Identifiable, Equatable {
   public var audioAvailable: Bool?
   public var audioActive: Bool?
   public var stylus: Bool?
+  public var directTyping: Bool?
+  public var diagnostics: Bool?
   public var supportsHighRefresh: Bool { window == nil && (refreshHz ?? 0) >= 119 }
   public var canReveal: Bool?
   public var canRefit: Bool?
@@ -94,6 +97,7 @@ public enum Message: Codable {
   case input(UUID, Double, Input)
   case requestMenu(UUID, Double, UUID, MenuRequest)
   case menuReply(UUID, UUID, MenuResponse)
+  case performance(UUID, PerformanceSample)
   case tick(Double)
   case echo(Double)
   case ack(UUID, UInt64)

@@ -23,6 +23,7 @@ import SwiftUI
   }
 }
 struct Root: View {
+  @AppStorage("hideSessionShortcut") private var hideShortcut = false
   @ObservedObject var client: Client
   var body: some View {
     ZStack {
@@ -34,6 +35,7 @@ struct Root: View {
             .accessibilityAction(named: "Session controls") { client.showMenu() }
           if client.presented && !client.menu && client.markup == nil {
             FileNotice(exchange: client.exchange) { client.showMenu() }
+            if !hideShortcut { SessionHandle { client.showMenu() } }
           }
         }
         if !client.presented {
@@ -62,6 +64,38 @@ struct Root: View {
     .onChange(of: client.presented) { UIApplication.shared.isIdleTimerDisabled = client.presented }
   }
 }
+private struct SessionHandle: View {
+  var open: () -> Void
+  @AppStorage("sessionLeft") private var left = false
+  @AppStorage("sessionY") private var fraction = 0.35
+  @GestureState private var drag = CGSize.zero
+  var body: some View {
+    GeometryReader { area in
+      let width = area.size.width
+      let height = max(1, area.size.height)
+      let x: CGFloat = left ? 24 : width - 24
+      Button(action: open) {
+        Image(systemName: "slider.horizontal.3")
+          .font(.body.weight(.semibold)).frame(width: 44, height: 48)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
+        .opacity(drag == .zero ? 0.78 : 1)
+        .accessibilityLabel("Session settings")
+        .accessibilityHint("Drag to move this button to either edge.")
+        .highPriorityGesture(
+          DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($drag) { value, state, _ in state = value.translation }
+            .onEnded { value in
+              left = x + value.translation.width < width / 2
+              fraction = min(0.95, max(0.05, fraction + value.translation.height / height))
+            }
+        )
+        .position(
+          x: max(24, min(width - 24, x + drag.width)),
+          y: max(28, min(height - 28, height * fraction + drag.height)))
+    }
+  }
+}
 struct Chooser: View {
   @ObservedObject var client: Client
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -87,6 +121,11 @@ struct Chooser: View {
             ForEach(client.remembered.keys.sorted(), id: \.self) { id in
               Button(client.remembered[id] ?? id) { client.waitForUSB(id) }
             }
+          }
+        }
+        if FileManager.default.fileExists(atPath: client.log.current.path) {
+          ShareLink(item: client.log.current) {
+            Label("Export diagnostics", systemImage: "square.and.arrow.up")
           }
         }
         Button("Refresh", systemImage: "arrow.clockwise") { client.browse() }
@@ -151,7 +190,7 @@ struct Chooser: View {
             }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
           }
         }
-        Label("Hold two fingers on the desktop for controls.", systemImage: "hand.tap").font(
+        Label("Hold two fingers on the desktop for settings.", systemImage: "hand.tap").font(
           .footnote
         ).foregroundStyle(.secondary)
       }
@@ -229,6 +268,7 @@ struct PairView: View {
   }
 #endif
 struct Controls: View {
+  @AppStorage("hideSessionShortcut") private var hideShortcut = false
   @ObservedObject var client: Client
   var body: some View {
     NavigationStack {
@@ -242,11 +282,21 @@ struct Controls: View {
               client.browsingCommands = true
             }
           }
-          Button("Type or Scribble", systemImage: "keyboard") {
-            client.menu = false
-            client.keyboardRequest += 1
+          if client.control {
+            HStack {
+              Button("Keyboard", systemImage: "keyboard") {
+                client.requestDraft = false
+                client.menu = false
+                client.keyboardRequest += 1
+              }
+              Spacer()
+              Button("Scribble", systemImage: "pencil.and.scribble") {
+                client.requestDraft = true
+                client.menu = false
+                client.keyboardRequest += 1
+              }
+            }.buttonStyle(.borderless).disabled(client.context.secure)
           }
-          .disabled(!client.control || client.context.secure)
           Button("Mark up screen", systemImage: "pencil.tip") {
             client.markup = client.snapshot?()
             client.menu = false
@@ -372,7 +422,7 @@ struct Controls: View {
               Text(
                 client.trackpad
                   ? "Slide to move the pointer. Tap to click. Pause then drag to select. Scroll with two fingers. Pinch to zoom."
-                  : "Tap to click, swipe to scroll, or pause then drag. Use two fingers to pan the zoomed desktop."
+                  : "Tap to click, swipe to scroll, pause to drag. Tap with two fingers for a right click. Two fingers scroll in Fit and pan when zoomed. Tap with three fingers to zoom or reset."
               )
             }
             Section("Keyboard for this Mac") {
@@ -385,7 +435,7 @@ struct Controls: View {
               Toggle(
                 "Open keyboard on text field taps",
                 isOn: Binding(
-                  get: { client.controls.autoKeyboard ?? false },
+                  get: { client.controls.autoKeyboard ?? true },
                   set: { client.controls.autoKeyboard = $0 }))
             }
           }
@@ -404,13 +454,40 @@ struct Controls: View {
             }
           }
         }
+        Section {
+          Toggle(
+            "Show settings button",
+            isOn: Binding(get: { !hideShortcut }, set: { hideShortcut = !$0 }))
+        } footer: {
+          Text(
+            "Drag the button to either edge. You can always hold two fingers still to open settings."
+          )
+        }
+        Section {
+          if client.display?.diagnostics == true {
+            Toggle(
+              "Send diagnostics to Mac",
+              isOn: Binding(
+                get: { client.controls.sendDiagnostics ?? true },
+                set: { client.controls.sendDiagnostics = $0 }))
+          }
+          ShareLink(item: client.log.current) {
+            Label("Export diagnostics", systemImage: "square.and.arrow.up")
+          }
+        } header: {
+          Text("Performance")
+        } footer: {
+          Text(
+            "Records timing, frame counts and thermal state. Sharing sends live samples only to this paired Mac. No screen content, typing or touch locations are recorded."
+          )
+        }
         Section("Macs") {
           ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in
             Button(mac.name, systemImage: "laptopcomputer") { client.choose(mac) }
           }
           Button("Disconnect", role: .destructive) { client.disconnect() }
         }
-      }.navigationTitle(client.target?.name ?? "Glass").navigationBarTitleDisplayMode(.inline)
+      }.navigationTitle("Session settings").navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Done") { client.menu = false } }
         .navigationDestination(isPresented: $client.browsingCommands) {
           CommandsView(client: client)

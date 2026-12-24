@@ -35,6 +35,56 @@ final class Client: ObservableObject {
   private var transferRequest: UUID?
   private var reading = false
   private var rendered = FrameCounter()
+  let log = SessionLog()
+  private var run = UUID()
+  private var sample = PerformanceSample()
+  private var decodeTime = Timings(), drawTime = Timings(), readyTime = Timings()
+  private var arrived = [UInt64: Double]()
+  private var checkTimer: Timer?
+  private var lastPulse = 0.0
+  private func beginMonitoring() {
+    lastPulse = now
+    let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+      guard let self else { return }
+      let t = self.now
+      self.sample.mainStallMS = max(self.sample.mainStallMS, Int((t - self.lastPulse - 0.1) * 1000))
+      self.lastPulse = t
+      if t - self.lastReport >= 1 { self.report(t) }
+    }
+    checkTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+  private func report(_ time: Double) {
+    let span = time - lastReport
+    guard span > 0, let stream else { return }
+    sample.elapsedMS = Int(span * 1000)
+    sample.decoded = count
+    sample.rendered = rendered.total
+    sample.kbps = Int(Double(receivedBytes) * 8 / span / 1000)
+    sample.decodeP95 = decodeTime.p95()
+    sample.drawP95 = drawTime.p95()
+    sample.readyP95 = readyTime.p95()
+    sample.thermal = ProcessInfo.processInfo.thermalState.rawValue
+    var entry = SessionLog.Entry(run: run)
+    entry.ipad = sample
+    log.write(entry)
+    if display?.diagnostics == true, controls.sendDiagnostics != false {
+      link?.send(.performance(stream, sample))
+    }
+    let fps = rendered.report(seconds: span)
+    let next =
+      "\(usb ? "USB" : (link?.path ?? "")) · \(codec.rawValue) · \(dimensions) · \(fps) fps · "
+      + String(format: "%.1f Mbps", Double(sample.kbps) / 1000)
+    if menu && stats != next { stats = next }
+    receivedBytes = 0
+    count = 0
+    lastReport = time
+    let prior = sample
+    sample = PerformanceSample()
+    sample.width = prior.width
+    sample.height = prior.height
+    sample.codec = prior.codec
+  }
   private let audio = DesktopAudio()
   @Published var soundProblem = false
   func setSound(_ enabled: Bool) {
@@ -90,6 +140,7 @@ final class Client: ObservableObject {
   @Published var presented = false
   @Published var markup: UIImage?
   @Published var keyboardRequest = 0
+  var requestDraft = false
   var paint: ((CVPixelBuffer, UInt64) -> Void)?
   var snapshot: (() -> UIImage?)?
   var resetInput: (() -> Void)?
@@ -258,6 +309,8 @@ final class Client: ObservableObject {
           UserDefaults.standard.set(self.remembered, forKey: "names")
           self.started = self.now
           self.controls = ControlPreferences.load(for: mac.id)
+          self.run = UUID()
+          self.log.note(.connected, run: self.run)
           self.accepted = true
           self.key = replacement ?? secret
           self.status = "Waiting for the desktop…"
@@ -332,7 +385,16 @@ final class Client: ObservableObject {
       control = enabled
       dimensions = "\(w) × \(h)"
       stats = dimensions
-      decoder = Decoder(codec, width: w, height: h)
+      #if targetEnvironment(simulator)
+        decoder = Decoder(codec, width: w, height: h)
+      #else
+        decoder = Decoder(codec, width: w, height: h, nativeVideo: true)
+      #endif
+      sample.width = w
+      sample.height = h
+      sample.codec = codec
+      log.note(.stream, run: run)
+      beginMonitoring()
       status = "Receiving desktop…"
       lastReport = now
     case .message(.controlResult(let id, let success)):
@@ -385,19 +447,10 @@ final class Client: ObservableObject {
       commandRequest = nil
       if response == .performed { menu = false } else { commandResult = response }
     case .message(.tick(let t)):
+      sample.tickGapMS = max(sample.tickGapMS, Int((now - heartbeat) * 1000))
       stamp = t
       heartbeat = now
       link?.send(.echo(t))
-      if now - lastReport >= 1 {
-        let mbps = String(
-          format: "%.1f", Double(receivedBytes) * 8 / (now - lastReport) / 1_000_000)
-        let fps = rendered.report(seconds: now - lastReport)
-        receivedBytes = 0
-        stats =
-          "\(usb ? "USB bridge" : (link?.path ?? ""))  ·  \(dimensions)  ·  \(Int((Double(count)/(now-lastReport)).rounded())) decoded fps  ·  \(fps) rendered fps  ·  \(mbps) Mbps"
-        count = 0
-        lastReport = now
-      }
     case .sound(let sound):
       guard sound.stream == stream, presented, display?.audioActive == true, display?.window == nil
       else { return }
@@ -414,15 +467,23 @@ final class Client: ObservableObject {
       }
       receivedBytes += frame.bytes.count
       lastFrame = frame.number
+      let receipt = now
+      sample.received += 1
+      if arrived.count > 16 { arrived.removeAll(keepingCapacity: true) }
+      arrived[frame.number] = receipt
       queue.async { [weak self] in
         do {
+          let start = ProcessInfo.processInfo.systemUptime
           try decoder.decode(frame) { image in
+            let done = ProcessInfo.processInfo.systemUptime
             DispatchQueue.main.async {
               guard let self, self.stream == frame.stream else { return }
               guard let image else {
                 self.refreshVideo()
                 return
               }
+              self.decodeTime.add(seconds: done - start)
+              self.readyTime.add(seconds: self.now - receipt)
               self.count += 1
               if let paint = self.paint {
                 paint(image, frame.number)
@@ -447,6 +508,7 @@ final class Client: ObservableObject {
       disconnect("Video interrupted. Select the Mac to reconnect.")
       return
     }
+    log.note(.recovery, run: run)
     release()
     reset()
     started = now
@@ -461,15 +523,22 @@ final class Client: ObservableObject {
   }
   func didDraw(_ id: UUID, _ n: UInt64) {
     guard stream == id else { return }
+    if let start = arrived.removeValue(forKey: n) { drawTime.add(seconds: now - start) }
     rendered.rendered(n)
     guard !presented else { return }
     presented = true
+    sample.startMS = Int((now - started) * 1000)
+    log.note(.presented, run: run)
     attempts = 0
     link?.send(.ack(id, n))
   }
-  func send(_ event: GlassCore.Input) {
-    guard let stream, presented, control, stamp > 0, now - heartbeat < 0.75 else { return }
-    link?.send(.input(stream, stamp, event))
+  @discardableResult
+  func send(_ event: GlassCore.Input) -> Bool {
+    guard let link, let stream, presented, control, stamp > 0, now - heartbeat < 0.75 else {
+      return false
+    }
+    link.send(.input(stream, stamp, event))
+    return true
   }
   func release() {
     send(.release)
@@ -626,6 +695,14 @@ final class Client: ObservableObject {
     status = "Changing display…"
   }
   private func reset(preservingView: Bool = false) {
+    checkTimer?.invalidate()
+    checkTimer = nil
+    if stream != nil && now - lastReport > 0.2 { report(now) }
+    sample = PerformanceSample()
+    decodeTime = Timings()
+    drawTime = Timings()
+    readyTime = Timings()
+    arrived.removeAll()
     audio.stop()
     exchange.detach()
     resetInput?()
@@ -652,6 +729,7 @@ final class Client: ObservableObject {
     if !preservingView { mode = .fit }
   }
   func disconnect(_ reason: String = "") {
+    if accepted { log.note(.disconnected, run: run) }
     usbListener?.cancel()
     usbListener = nil
     usb = false

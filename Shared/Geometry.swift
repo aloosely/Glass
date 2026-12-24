@@ -78,3 +78,62 @@ extension Mapping {
     return point
   }
 }
+
+// A click goes down and up at the same point. Only deliberate movement may
+// promote a finger to a drag or start scrolling.
+public enum FingerMotion: Equatable {
+  case pending, drag, scroll
+  public static func resolve(distance: CGFloat, elapsed: Double, delay: Double,
+                             handle: Bool, clicks: Int) -> Self {
+    guard distance >= (handle ? 7 : 10) else { return .pending }
+    return handle || elapsed >= delay || clicks > 1 ? .drag : .scroll
+  }
+}
+
+public struct ScrollMotion {
+  private var speed = CGPoint.zero
+  private var last = 0.0
+  private var axis = 0
+  public init() {}
+  public mutating func begin(at time: Double) {
+    last = time
+    axis = 0
+    speed = .zero
+  }
+  public mutating func move(by distance: CGPoint, at time: Double) -> CGPoint {
+    let dt = min(0.05, max(1.0 / 240, time - last))
+    last = time
+    var delta = distance
+    if axis == 0 {
+      if abs(distance.y) > abs(distance.x) * 2 { axis = 1 }
+      else if abs(distance.x) > abs(distance.y) * 2 { axis = 2 }
+      else { axis = 3 }
+    }
+    if axis == 1 { delta.x = 0 }
+    if axis == 2 { delta.y = 0 }
+    let weight = 1 - exp(-dt * 45)
+    speed.x += (delta.x / dt - speed.x) * weight
+    speed.y += (delta.y / dt - speed.y) * weight
+    return delta
+  }
+  public mutating func end(at time: Double) {
+    if time - last > 0.08 || hypot(speed.x, speed.y) < 160 { speed = .zero }
+    let scale = min(1, 3200 / max(1, hypot(speed.x, speed.y)))
+    speed = CGPoint(x: speed.x * scale, y: speed.y * scale)
+    last = time
+  }
+  public mutating func coast(at time: Double) -> CGPoint? {
+    guard time > last, time - last < 0.12, hypot(speed.x, speed.y) > 24 else { return nil }
+    let decay = exp(-8 * (time - last))
+    last = time
+    let travel = (1 - decay) / 8
+    defer { speed = CGPoint(x: speed.x * decay, y: speed.y * decay) }
+    return CGPoint(x: speed.x * travel, y: speed.y * travel)
+  }
+}
+
+extension Mapping {
+  public var canPan: Bool {
+    image.width > viewport.width + 1 || image.height > viewport.height + 1
+  }
+}

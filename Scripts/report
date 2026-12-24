@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Summarize the latest local Glass session. Reads numeric metrics only."""
+import argparse
+import json
+import math
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("file", type=Path, nargs="?", help="Optional iPad export (.jsonl)")
+parser.add_argument("--back", type=int, default=0, help="0 for latest, 1 for previous")
+args = parser.parse_args()
+default = Path.home() / "Library/Application Support/Glass/Diagnostics"
+files = [args.file] if args.file else [default / n for n in ("previous.jsonl", "sessions.jsonl")]
+sessions = {}
+for file in files:
+    if not file.is_file():
+        continue
+    with file.open("rb") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(row, dict) and isinstance(row.get("run"), str):
+                sessions.setdefault(row["run"], []).append(row)
+if not 0 <= args.back < len(sessions):
+    raise SystemExit("No matching Glass session. Connect with Glass 0.4 or later and try again.")
+rows = list(sessions.values())[-1-args.back]
+ipad = [r["ipad"] for r in rows if isinstance(r.get("ipad"), dict)]
+host = [r for r in rows if "roundTripMS" in r]
+print(f"Session {len(sessions) - args.back} of {len(sessions)} · {len(host)} Mac samples · {len(ipad)} iPad samples")
+print("Streams", sum(r.get("event") == "stream" for r in rows),
+      "· Recoveries", sum(r.get("event") == "recovery" for r in rows))
+
+def metrics(source, labels):
+    for key, label in labels:
+        values = sorted(r[key] for r in source if type(r.get(key)) is int)
+        if values:
+            count = len(values)
+            print(f"{label:26} {values[(count-1)//2]:6} {values[math.ceil(count*.95)-1]:6} {values[-1]:6}")
+print("Milliseconds               median    p95    max")
+metrics(host, [("roundTripMS","Heartbeat RTT"), ("encodeP95","Encoder p95"),
+               ("ackP95","Send to decode ACK p95"), ("hostStallMS","Mac timer lateness"),
+               ("axP95","Focus polling p95")])
+metrics(ipad, [("startMS","Stream to first draw"), ("decodeP95","Decoder p95"),
+               ("readyP95","Receive to ready p95"), ("drawP95","Receive to draw p95"),
+               ("mainStallMS","iPad timer lateness"), ("tickGapMS","Heartbeat spacing")])
+if ipad:
+    for key in ("received", "decoded", "rendered"):
+        print(key.capitalize(), sum(r.get(key, 0) for r in ipad if type(r.get(key)) is int))
+    print("Frame totals include idle periods. Draw completion excludes display scan-out.")
+elif host:
+    print("No iPad metrics received. Check Send diagnostics to Mac in session settings.")

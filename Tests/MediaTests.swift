@@ -99,3 +99,60 @@ final class MediaTests: XCTestCase {
     client?.close()
   }
 }
+
+extension MediaTests {
+  func testRedPatchThroughNativeVideo() throws {
+    for codec in [Codec.hevc, .h264] {
+      let encoder = try Encoder(width: 640, height: 480, codec: codec, bitrate: 4_000_000)
+      let decoder = Decoder(codec, width: 640, height: 480, nativeVideo: true)
+      var input: CVPixelBuffer?
+      XCTAssertEqual(
+        CVPixelBufferCreate(
+          nil, 640, 480, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+          [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &input), 0)
+      let buffer = try XCTUnwrap(input)
+      CVPixelBufferLockBaseAddress(buffer, [])
+      // 709 video-range red, Y/Cb/Cr = 63/102/240.
+      memset(
+        CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!, 63,
+        CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) * 480)
+      let uv = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!.assumingMemoryBound(to: UInt8.self)
+      for i in stride(from: 0, to: CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * 240, by: 2) {
+        uv[i] = 102
+        uv[i + 1] = 240
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      let done = expectation(description: "Native video color")
+      try encoder.encode(buffer, stream: UUID(), number: 1, time: .zero) { frame in
+        defer { done.fulfill() }
+        guard let frame else { return XCTFail("Encoder returned no sample") }
+        do {
+          let format =
+            try codec == .h264
+            ? CMVideoFormatDescription(h264ParameterSets: frame.sets)
+            : CMVideoFormatDescription(hevcParameterSets: frame.sets)
+          let matrix =
+            CMFormatDescriptionGetExtension(
+              format, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String
+          XCTAssertEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+          try decoder.decode(frame) { output in
+            guard let output else { return XCTFail("Decoder returned no sample") }
+            XCTAssertEqual(
+              CVPixelBufferGetPixelFormatType(output),
+              kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            CVPixelBufferLockBaseAddress(output, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(output, .readOnly) }
+            let y = CVPixelBufferGetBaseAddressOfPlane(output, 0)!.assumingMemoryBound(
+              to: UInt8.self)
+            let uv = CVPixelBufferGetBaseAddressOfPlane(output, 1)!.assumingMemoryBound(
+              to: UInt8.self)
+            XCTAssertEqual(Int(y[0]), 63, accuracy: 4)
+            XCTAssertEqual(Int(uv[0]), 102, accuracy: 4)
+            XCTAssertEqual(Int(uv[1]), 240, accuracy: 4)
+          }
+        } catch { XCTFail(String(describing: error)) }
+      }
+      wait(for: [done], timeout: 5)
+    }
+  }
+}
