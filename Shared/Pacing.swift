@@ -7,21 +7,22 @@ public struct DrawSchedule {
   private var scheduled = false
   private var active = Set<UInt64>()
   private var serial: UInt64 = 0
+  public var limit: Int
   public var inFlight: Int { active.count }
   public var hasPending: Bool { dirty }
-  public init() {}
+  public init(limit: Int = 2) { self.limit = max(1, limit) }
 
   public mutating func invalidate() -> Bool {
     dirty = true
     return schedule()
   }
   private mutating func schedule() -> Bool {
-    guard dirty, !scheduled, active.count < 2 else { return false }
+    guard dirty, !scheduled, active.count < limit else { return false }
     scheduled = true
     return true
   }
   public mutating func begin() -> UInt64? {
-    guard scheduled, active.count < 2 else { return nil }
+    guard scheduled, active.count < limit else { return nil }
     scheduled = false
     dirty = false
     serial &+= 1

@@ -20,17 +20,17 @@ final class SessionTests: XCTestCase {
 
   func testProfileCapsSurviveRecovery() {
     for (profile, fps, width) in [
-      (StreamProfile.economy, 30, 1440), (.automatic, 60, 2420), (.balanced, 60, 1920),
+      (StreamProfile.economy, 30, 1920), (.automatic, 60, 3024), (.balanced, 60, 2420),
     ] {
       var quality = Quality(constrained: false, profile: profile)
       XCTAssertEqual(profile.frameRate, fps)
       XCTAssertEqual(quality.width, width)
       for _ in 0..<30 { _ = quality.sample(milliseconds: 180) }
-      XCTAssertEqual(quality.width, 1080)
+      XCTAssertEqual(quality.width, 1440)
       for _ in 0..<500 { _ = quality.sample(milliseconds: 10) }
       XCTAssertEqual(quality.width, width)
     }
-    XCTAssertEqual(Quality(constrained: true).width, 1920)
+    XCTAssertEqual(Quality(constrained: true).width, 2420)
   }
 
   func testRendererExcludesDuplicateAndOutOfOrderCompletions() {

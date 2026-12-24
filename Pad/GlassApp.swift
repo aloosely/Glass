@@ -524,12 +524,11 @@ struct Controls: View {
             ) {
               ForEach(Codec.allCases, id: \.self) { Text($0.rawValue) }
             }
-            Button("Match iPad Display", systemImage: "aspectratio") {
-              let size =
-                (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.size
-                ?? CGSize(width: 1210, height: 834)
-              client.matchIPadDisplay(
-                size: size, highRefresh: display.profile == .highRefresh)
+            Button("Match iPad Display (120 Hz)", systemImage: "aspectratio") {
+              let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen
+              let size = screen?.bounds.size ?? CGSize(width: 1210, height: 834)
+              let supports120 = (screen?.maximumFramesPerSecond ?? 60) >= 120
+              client.matchIPadDisplay(size: size, highRefresh: supports120)
               client.closeMenu()
             }
           }

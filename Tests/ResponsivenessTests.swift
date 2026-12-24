@@ -100,6 +100,6 @@ final class ResponsivenessTests: XCTestCase {
     XCTAssertGreaterThan(quality.rate, base)
     for _ in 0..<5 { XCTAssertFalse(quality.sample(milliseconds: 90)) }
     XCTAssertLessThan(quality.rate, base)
-    XCTAssertEqual(quality.width, 2420)
+    XCTAssertEqual(quality.width, 3024)
   }
 }

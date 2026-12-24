@@ -91,7 +91,7 @@ final class PacingTests: XCTestCase {
   func testResponsiveResolutionAndTierCompatibility() throws {
     let quick = Quality(constrained: false, profile: .responsive)
     let auto = Quality(constrained: false, profile: .automatic)
-    XCTAssertEqual(quick.width, 1920)
+    XCTAssertEqual(quick.width, 2420)
     XCTAssertLessThan(quick.rate, auto.rate)
     XCTAssertEqual(StreamProfile.text.label, "Retina")
     XCTAssertEqual(StreamProfile.text.rawValue, "Sharp text")

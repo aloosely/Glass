@@ -34,11 +34,13 @@ final class VideoPass: @unchecked Sendable {
       return float4(xy * 2.0 - 1.0, 0.0, 1.0);
     }
     fragment half4 glassDisplay(float4 point [[position]],
-      constant float4& rect [[buffer(0)]], constant float& amount [[buffer(1)]],
+      constant float4& rect [[buffer(0)]], constant float2& params [[buffer(1)]],
       texture2d<float> yPlane [[texture(0)]], texture2d<float> uvPlane [[texture(1)]]) {
       float2 uv = (point.xy - rect.xy) / rect.zw;
       if (any(uv < 0.0) || any(uv >= 1.0)) return half4(0,0,0,1);
       constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+      float amount = params.x;
+      float fullRange = params.y;
       float y = yPlane.sample(s, uv).r;
       if (amount > 0.0) {
         float2 stepX = float2(1.0 / float(yPlane.get_width()), 0);
@@ -47,8 +49,13 @@ final class VideoPass: @unchecked Sendable {
             + yPlane.sample(s, uv + stepY).r + yPlane.sample(s, uv - stepY).r);
         y += clamp((y - mean) * amount, -0.045, 0.045);
       }
-      y = (255.0*y - 16.0)/219.0;
-      float2 c = (255.0*uvPlane.sample(s, uv).rg - 128.0)/224.0;
+      float2 c;
+      if (fullRange > 0.5) {
+        c = uvPlane.sample(s, uv).rg - 0.5;
+      } else {
+        y = (255.0*y - 16.0)/219.0;
+        c = (255.0*uvPlane.sample(s, uv).rg - 128.0)/224.0;
+      }
       float3 rgb = y + float3(1.5748*c.y, -0.187324*c.x - 0.468124*c.y, 1.8556*c.x);
       return half4(half3(saturate(rgb)), 1);
     }
@@ -72,8 +79,10 @@ final class VideoPass: @unchecked Sendable {
     _ buffer: CVPixelBuffer, rect: SIMD4<Float>, amount: Float,
     target: MTLTexture, command: MTLCommandBuffer
   ) -> Bool {
+    let fmt = CVPixelBufferGetPixelFormatType(buffer)
+    let isFull = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     guard
-      CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+      (isFull || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
       target.pixelFormat == .bgra8Unorm, rect.z > 0, rect.w > 0
     else { return false }
     func plane(_ index: Int, _ format: MTLPixelFormat) -> CVMetalTexture? {
@@ -95,12 +104,12 @@ final class VideoPass: @unchecked Sendable {
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
     var area = rect
-    var gain = amount
+    var params = SIMD2<Float>(amount, isFull ? 1.0 : 0.0)
     encoder.setRenderPipelineState(pipeline)
     encoder.setFragmentTexture(luma, index: 0)
     encoder.setFragmentTexture(chroma, index: 1)
     encoder.setFragmentBytes(&area, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-    encoder.setFragmentBytes(&gain, length: MemoryLayout<Float>.size, index: 1)
+    encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()
     renders &+= 1

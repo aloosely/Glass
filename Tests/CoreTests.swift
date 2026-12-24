@@ -43,11 +43,11 @@ extension CoreTests {
   }
   func testQuality() {
     var q = Quality(constrained: true)
-    XCTAssertEqual(q.width, 1920)
+    XCTAssertEqual(q.width, 2420)
     for _ in 0..<6 { _ = q.sample(milliseconds: 100) }
-    XCTAssertEqual(q.width, 1440)
-    for _ in 0..<300 { _ = q.sample(milliseconds: 15) }
     XCTAssertEqual(q.width, 1920)
+    for _ in 0..<300 { _ = q.sample(milliseconds: 15) }
+    XCTAssertEqual(q.width, 2420)
   }
 }
 extension CoreTests {

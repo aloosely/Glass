@@ -557,7 +557,7 @@ final class Client: ObservableObject {
       #if targetEnvironment(simulator)
         decoder = Decoder(codec, width: w, height: h, fps: fps)
       #else
-        decoder = Decoder(codec, width: w, height: h, nativeVideo: true, fps: fps)
+        decoder = Decoder(codec, width: w, height: h, nativeVideo: true, fullRange: true, fps: fps)
       #endif
       sample.width = w
       sample.height = h

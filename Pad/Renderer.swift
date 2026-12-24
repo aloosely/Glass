@@ -154,7 +154,16 @@ struct Desktop: UIViewRepresentable {
     private var lastUpdate = 0.0
     private var settling = false
     private var restoreScheduled = false
-    var profile: StreamProfile = .automatic
+    var profile: StreamProfile = .automatic {
+      didSet {
+        let fast = profile == .highRefresh
+        let count = fast ? 3 : 2
+        schedule.limit = count
+        if let metal = layer as? CAMetalLayer, metal.maximumDrawableCount != count {
+          metal.maximumDrawableCount = count
+        }
+      }
+    }
     private var latest: CVPixelBuffer?
     private var number: UInt64 = 0
     weak var timing: StageRecorder?
@@ -241,7 +250,7 @@ struct Desktop: UIViewRepresentable {
     }
     private func invalidateImage() {
       guard window != nil, latest != nil, mapping != nil, !bounds.isEmpty, !retrying else { return }
-      if schedule.inFlight == 2 && !schedule.hasPending { timing?.detail.gpuBusy += 1 }
+      if schedule.inFlight == schedule.limit && !schedule.hasPending { timing?.detail.gpuBusy += 1 }
       if schedule.invalidate() { enqueueDraw() }
     }
     private func enqueueDraw() {

@@ -96,6 +96,12 @@ final class Host: ObservableObject {
       self.selected = screen.id
       if self.sharing {
         self.source = nil
+        if screen.supportsHighRefresh {
+          self.profile = .highRefresh
+          self.budget = WriteBudget()
+          self.quality = Quality(
+            constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30, profile: .highRefresh)
+        }
         self.restart()
       } else {
         self.status = "Extended desktop · " + String(screen.refreshHz ?? 0) + " Hz reported"
@@ -161,7 +167,7 @@ final class Host: ObservableObject {
   private var replaced = 0, worstStall = 0
   private var lastBeat = 0.0, lastReport = 0.0, lastPeerReport = 0.0
   private var budget = WriteBudget()
-  private var requestedRate: Int { quality.rate * (profile == .highRefresh ? 2 : 1) }
+  private var requestedRate: Int { quality.rate }
   private var rate: Int { budget.target(requestedRate) }
 
   private func observeWrite(_ duration: Double) {
@@ -963,7 +969,8 @@ final class Host: ObservableObject {
         let capture = try Capture(
           id: id, source: captureSource, width: w, height: h, codec: codec,
           rate: rate,
-          fps: profile.frameRate, wideColor: wideColor, compressedAudio: modern, sound: audio
+          fps: profile.frameRate, wideColor: wideColor, compressedAudio: modern,
+          prioritizeSpeed: profile == .economy || profile == .responsive, sound: audio
         ) { [weak self, weak streamLink] frame in
           guard let frame else {
             DispatchQueue.main.async { [weak self] in

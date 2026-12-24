@@ -34,7 +34,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   init(
     id: UUID, source: Source, width: Int, height: Int, codec: Codec, rate: Int, fps: Int = 60,
-    wideColor: Bool = false, compressedAudio: Bool = false,
+    wideColor: Bool = false, compressedAudio: Bool = false, prioritizeSpeed: Bool = false,
     sound: ((SoundFrame) -> Void)? = nil,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
@@ -44,15 +44,17 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     self.id = id
     self.output = output
     encoder = try Encoder(
-      width: width, height: height, codec: codec, bitrate: rate, fps: fps, wideColor: wideColor)
+      width: width, height: height, codec: codec, bitrate: rate, fps: fps, wideColor: wideColor,
+      prioritizeSpeed: prioritizeSpeed)
     super.init()
     let c = SCStreamConfiguration()
     c.width = width
     c.height = height
-    c.queueDepth = 5
-    // Tolerate small deviations from the nominal refresh period.
-    c.minimumFrameInterval = CMTime(value: 99, timescale: Int32(fps * 100))
-    c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    c.queueDepth = fps >= 120 ? 8 : 5
+    // Give ScreenCaptureKit ~15% interval headroom so 120 Hz doesn't drop to ~107 fps.
+    c.minimumFrameInterval = CMTime(
+      value: Int64((1_000_000.0 / (Double(fps) * 1.15)).rounded()), timescale: 1_000_000)
+    c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     c.colorSpaceName = wideColor ? CGColorSpace.displayP3 : CGColorSpace.sRGB
     c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
     c.showsCursor = false
