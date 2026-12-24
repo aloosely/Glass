@@ -32,7 +32,15 @@ public struct Display: Codable, Identifiable, Equatable {
   public var window: WindowOption?
   public var profile: StreamProfile?
   public var canReveal: Bool?
+  public var canRefit: Bool?
   public var textSharing: Bool?
+  public var fileSharing: Bool?
+  // Preserve local work across a quality-only stream replacement. A
+  // different display, window or geometry must start with a clean canvas.
+  public func continuesView(of previous: Display?) -> Bool {
+    guard let previous else { return false }
+    return id == previous.id && bounds == previous.bounds && window?.id == previous.window?.id
+  }
   public init(_ id: UInt32, _ name: String, _ bounds: CGRect) {
     self.id = id
     self.name = name
@@ -59,6 +67,7 @@ public enum Message: Codable {
   case stream(UUID, Display, [Display], Codec, Int, Int, Bool)
   case select(UInt32, Codec)
   case refreshVideo(UUID)
+  case refitWindow(UUID, UUID)
   case listWindows(UUID, UUID)
   case windows(UUID, UUID, [WindowOption])
   case watchWindow(UUID, UUID)
@@ -69,6 +78,7 @@ public enum Message: Codable {
   case reveal(UUID, Double, UUID)
   case shortcut(UUID, Double, UUID, MacShortcut)
   case transfer(UUID, Double, UUID, String?)
+  case file(UUID, FileEvent)
   case transferred(UUID, UUID, Bool, String?)
   case context(Context)
   case input(UUID, Double, Input)

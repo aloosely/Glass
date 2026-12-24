@@ -181,7 +181,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       GCKeyboard.coalesced == nil, editing == nil, live
     {
       autoOffer = nil
-      offerKeyboard()
+      if client.controls.autoKeyboard == true, client.context.field != nil, !client.context.secure {
+        openEditor()
+      } else {
+        offerKeyboard()
+      }
     }
   }
   override func layoutSubviews() {
@@ -392,9 +396,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       if !movedPointer {
         guard hypot(p.x - start.x, p.y - start.y) > 4 else { return }
         movedPointer = true
-        if t.timestamp - startTime >= 0.23 || clicks > 1 { press() }
+        if t.timestamp - startTime >= client.controls.delay || clicks > 1 { press() }
       }
-      let delta = CGPoint(x: p.x - last.x, y: p.y - last.y)
+      let gain = CGFloat(client.controls.gain)
+      let delta = CGPoint(x: (p.x - last.x) * gain, y: (p.y - last.y) * gain)
       if let next = map?.track(cursor, by: delta) {
         cursor = next
         showCursor()
@@ -405,7 +410,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     }
     if !held && !scrolling {
       guard hypot(p.x - start.x, p.y - start.y) > 6 else { return }
-      if title != nil || resize || t.timestamp - startTime > 0.23 || clicks > 1 {
+      if title != nil || resize || t.timestamp - startTime > client.controls.delay || clicks > 1 {
         press()
       } else {
         scrolling = true

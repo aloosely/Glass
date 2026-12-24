@@ -11,6 +11,7 @@ struct Mac: Identifiable, Equatable {
 }
 
 final class Client: ObservableObject {
+  let exchange = FileExchange()
   @Published var macs: [Mac] = []
   @Published var remembered =
     UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
@@ -54,12 +55,13 @@ final class Client: ObservableObject {
   @Published var browsingCommands = false
   @Published var commandResult: MenuResponse?
   private var commandRequest: UUID?
-  @Published var trackpad = UserDefaults.standard.bool(forKey: "trackpad") {
-    didSet { UserDefaults.standard.set(trackpad, forKey: "trackpad") }
+  @Published var controls = ControlPreferences() {
+    didSet {
+      if accepted, let id = target?.id { controls.save(for: id) }
+    }
   }
-  @Published var invertScroll = UserDefaults.standard.bool(forKey: "invertScroll") {
-    didSet { UserDefaults.standard.set(invertScroll, forKey: "invertScroll") }
-  }
+  var trackpad: Bool { controls.trackpad }
+  var invertScroll: Bool { controls.invertScroll }
   @Published var mode: Mode = .fit
   @Published var stats = ""
   @Published var stream: UUID?
@@ -135,7 +137,12 @@ final class Client: ObservableObject {
         let mac = Mac(name: name, endpoint: result.endpoint)
         found[mac.id] = mac
       }
-      self.macs = found.values.sorted { $0.name < $1.name }
+      self.macs = found.values.sorted { a, b in
+        let trustedA = self.remembered[a.id] != nil
+        let trustedB = self.remembered[b.id] != nil
+        if trustedA != trustedB { return trustedA }
+        return a.name.localizedStandardCompare(b.name) == .orderedAscending
+      }
     }
     b.stateUpdateHandler = { [weak self, weak b] state in
       guard let self, self.browser === b, self.target == nil else { return }
@@ -152,6 +159,7 @@ final class Client: ObservableObject {
     do {
       try Vault.remove(id)
       remembered[id] = nil
+      ControlPreferences.remove(for: id)
       UserDefaults.standard.set(remembered, forKey: "names")
     } catch { status = "Couldn’t remove this Mac from Keychain." }
   }
@@ -192,6 +200,7 @@ final class Client: ObservableObject {
           self.remembered[mac.id] = mac.name
           UserDefaults.standard.set(self.remembered, forKey: "names")
           self.started = self.now
+          self.controls = ControlPreferences.load(for: mac.id)
           self.accepted = true
           self.key = replacement ?? secret
           self.status = "Waiting for the desktop…"
@@ -245,10 +254,17 @@ final class Client: ObservableObject {
         disconnect("The sharing source changed. Reconnect to select a desktop.")
         return
       }
-      reset()
+      let sameView = display.continuesView(of: self.display) && self.control == enabled
+      reset(preservingView: sameView)
       started = now
       stream = id
       self.display = display
+      if display.fileSharing == true && display.window == nil {
+        exchange.attach(id) { [weak self] event in
+          guard let self, self.presented, self.stream == id else { return }
+          self.link?.send(.file(id, event))
+        }
+      }
       displays = all
       self.codec = codec
       control = enabled
@@ -260,6 +276,11 @@ final class Client: ObservableObject {
     case .message(.apps(let id, let ticket, let choices)):
       guard stream == id, menu, appRequest == ticket, control else { return }
       applications = choices
+    case .message(.file(let id, let event)):
+      guard presented, id == stream, display?.fileSharing == true, display?.window == nil else {
+        return
+      }
+      exchange.receive(event, session: id)
     case .message(.transferred(let id, let ticket, let ok, let value)):
       guard stream == id, transferRequest == ticket, menu, control, display?.textSharing == true
       else { return }
@@ -476,6 +497,15 @@ final class Client: ObservableObject {
     status = "Changing quality…"
     link?.send(.profile(stream, profile))
   }
+  func refitWindow() {
+    guard let stream, let window = display?.window, window.id == expectedWindow,
+      display?.canRefit == true, presented
+    else { return }
+    reset()
+    started = now
+    status = "Fitting resized window…"
+    link?.send(.refitWindow(stream, window.id))
+  }
   func reveal() {
     guard let stream, presented, let window = display?.window, display?.canReveal == true,
       stamp > 0, now - heartbeat < 0.75
@@ -520,14 +550,15 @@ final class Client: ObservableObject {
     link?.send(.select(screen, format))
     status = "Changing display…"
   }
-  private func reset() {
+  private func reset(preservingView: Bool = false) {
+    exchange.detach()
     resetInput?()
     paint = nil
     snapshot = nil
     resetInput = nil
     menu = false
     clearWindows()
-    markup = nil
+    if !preservingView { markup = nil }
     stream = nil
     display = nil
     context = .init()
@@ -540,7 +571,7 @@ final class Client: ObservableObject {
     rendered = FrameCounter()
     receivedBytes = 0
     count = 0
-    mode = .fit
+    if !preservingView { mode = .fit }
   }
   func disconnect(_ reason: String = "") {
     generation = UUID()

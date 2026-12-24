@@ -12,6 +12,11 @@ final class Host: ObservableObject {
   @Published var paused = false
   @Published var recording = CGPreflightScreenCaptureAccess()
   @Published var accessibility = AXIsProcessTrusted()
+  @Published private(set) var filesReady = false
+  let exchange = FileExchange()
+  @Published var shareFiles = false {
+    didSet { if sharing, oldValue != shareFiles { restart() } }
+  }
   @Published var shareText = false {
     didSet { if sharing, oldValue != shareText { restart() } }
   }
@@ -269,9 +274,15 @@ final class Host: ObservableObject {
       guard let index = ticks.firstIndex(of: t) else { return }
       ticks.removeFirst(index + 1)
       lastEcho = t
-      if gate.presented && quality.sample(milliseconds: (now - t) * 1000) { restart() }
+      // Changing the stream identity tears down the active file exchange.
+      // Finish or discard the file before sampling for another quality tier.
+      if gate.presented && exchange.phase == .idle && quality.sample(milliseconds: (now - t) * 1000)
+      {
+        restart()
+      }
     case .ack(let id, let n):
       guard gate.id == id else { return }
+      if !gate.presented && exchange.session == id { filesReady = true }
       gate.confirm(id)
       capture?.ack(n)
     case .profile(let id, let next):
@@ -304,6 +315,9 @@ final class Host: ObservableObject {
       input.release()
       for key in shortcut.keys { input.apply(.key(key, true), screen: screen.bounds) }
       for key in shortcut.keys.reversed() { input.apply(.key(key, false), screen: screen.bounds) }
+    case .file(let stream, let event):
+      guard sharing, gate.id == stream, gate.presented, source == nil, shareFiles else { return }
+      exchange.receive(event, session: stream)
     case .transfer(let id, let t, let ticket, let incoming):
       let result = transfer(id, t, incoming)
       if gate.id == id { link?.send(.transferred(id, ticket, result.0, result.1)) }
@@ -367,7 +381,22 @@ final class Host: ObservableObject {
         return
       }
       appMenus.invalidate()
+      switch event {
+      case .key(_, true), .repeatKey:
+        guard !lastContext.secure else {
+          input.release()
+          return
+        }
+      default: break
+      }
       input.apply(event, screen: screen.bounds)
+    case .refitWindow(let stream, let window):
+      guard gate.id == stream, gate.presented, allowWindows, source?.choice.id == window else {
+        return
+      }
+      // Resolve the same process and window again, updating the encoded
+      // dimensions from its current geometry without returning to desktop.
+      restart()
     case .refreshVideo(let stream):
       guard gate.id == stream else { return }
       guard recovery.request(now: now) else {
@@ -475,6 +504,7 @@ final class Host: ObservableObject {
       let context = input.ax.snapshot(screen.bounds)
       if context != lastContext {
         if context.window != lastContext.window || context.field != lastContext.field
+          || context.secure != lastContext.secure
           || context.application != lastContext.application
         {
           appMenus.invalidate()
@@ -507,6 +537,15 @@ final class Host: ObservableObject {
         var announced = screen
         announced.allowsWindows = allowWindows
         announced.profile = profile
+        announced.fileSharing = shareFiles && source == nil
+        if announced.fileSharing == true {
+          exchange.attach(id) { [weak self] event in
+            guard let self, self.sharing, self.shareFiles, self.source == nil,
+              self.gate.id == id, self.gate.presented, self.sessionUnlocked
+            else { return }
+            self.link?.send(.file(id, event))
+          }
+        }
         announced.textSharing = shareText && canControl
         announced.canReveal =
           source != nil && control && accessibility && source?.choice.title.isEmpty == false
@@ -522,6 +561,7 @@ final class Host: ObservableObject {
             return
           }
           captureSource = .window(target)
+          announced.canRefit = true
           announced.window = source.choice
           announced.bounds = CGRect(origin: .zero, size: target.frame.size)
           w = size.width
@@ -557,6 +597,8 @@ final class Host: ObservableObject {
     }
   }
   private func resetStream() {
+    filesReady = false
+    exchange.detach()
     gate = StreamGuard()
     applications = ApplicationList()
     catalog = WindowCatalog()
@@ -571,6 +613,7 @@ final class Host: ObservableObject {
   private func cleanup() {
     link = nil
     sharing = false
+    shareFiles = false
     shareText = false
     recovery = VideoRecovery()
     source = nil

@@ -10,12 +10,15 @@ struct Markup: View {
   @State private var previous = 0
   @State private var confirmDiscard = false
   @AppStorage("inkPencilOnly") private var pencilOnly = false
-  private let tools: [PKTool] = [
-    PKInkingTool(.pen, color: .systemRed, width: 4),
-    PKInkingTool(.marker, color: .systemYellow, width: 25),
-    PKInkingTool(.fountainPen, color: .systemBlue, width: 8),
-    PKEraserTool(.vector),
-  ]
+  @State private var colors: [Color] = [.red, .yellow, .blue]
+  @State private var widths: [Double] = [4, 25, 8]
+  private var inkIndex: Int { min(2, selected) }
+  private var tool: PKTool {
+    if selected == 3 { return PKEraserTool(.vector) }
+    let kinds: [PKInkingTool.InkType] = [.pen, .marker, .fountainPen]
+    return PKInkingTool(
+      kinds[inkIndex], color: UIColor(colors[inkIndex]), width: CGFloat(widths[inkIndex]))
+  }
   private let names = ["Pen", "Highlight", "Fountain pen", "Erase"]
   private let icons = ["pencil.tip", "highlighter", "fountainpen.tip", "eraser"]
   var body: some View {
@@ -25,7 +28,7 @@ struct Markup: View {
         let scale = min(geo.size.width / image.size.width, geo.size.height / image.size.height)
         ZStack {
           Image(uiImage: image)
-          Ink(canvas: canvas, tool: tools[selected], pencilOnly: pencilOnly)
+          Ink(canvas: canvas, tool: tool, pencilOnly: pencilOnly)
         }.frame(width: image.size.width, height: image.size.height)
           .scaleEffect(scale).position(x: geo.size.width / 2, y: geo.size.height / 2)
       }.ignoresSafeArea()
@@ -35,12 +38,29 @@ struct Markup: View {
         HStack(spacing: 6) {
           ForEach(0..<4, id: \.self) { index in
             Button {
-              previous = selected
-              selected = index
+              if selected != index {
+                previous = selected
+                selected = index
+              }
             } label: {
               Image(systemName: icons[index]).frame(width: 42, height: 44)
             }.accessibilityLabel(names[index]).foregroundStyle(
               index == selected ? Color.accentColor : .primary)
+          }
+          if selected != 3 {
+            ColorPicker("Ink color", selection: $colors[inkIndex], supportsOpacity: false)
+              .labelsHidden().frame(width: 44, height: 44)
+            Menu {
+              let index = inkIndex
+              let sizes: [Double] = index == 1 ? [12, 25, 40] : [2, 4, 8, 12]
+              Picker("Line width", selection: $widths[index]) {
+                ForEach(sizes, id: \.self) { width in
+                  Text("\(Int(width)) pt").tag(width)
+                }
+              }
+            } label: {
+              Image(systemName: "lineweight").frame(width: 44, height: 44)
+            }.accessibilityLabel("Line width")
           }
           Divider().frame(height: 24)
           Button("Undo", systemImage: "arrow.uturn.backward") { canvas.undoManager?.undo() }
@@ -65,12 +85,13 @@ struct Markup: View {
             Button("Keep editing", role: .cancel) {}
           }.bold().padding(.horizontal, 10)
         }.padding(7)
-      }.scrollBounceBehavior(.basedOnSize).frame(maxWidth: 540).glassEffect().padding()
+      }.scrollBounceBehavior(.basedOnSize).frame(maxWidth: 650).glassEffect().padding()
     }
     .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
       if let exported { Share(image: exported) }
     }
     .onPencilDoubleTap { _ in
+      guard UserDefaults.standard.object(forKey: "pencilMenu") as? Bool != false else { return }
       switch UIPencilInteraction.preferredTapAction {
       case .switchEraser:
         if selected == 3 {

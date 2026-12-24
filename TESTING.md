@@ -67,6 +67,14 @@ The development-signed host, simulator app with its UI test bundle and unsigned 
 3. In an authorized control session, test a harmless menu command in a disposable document. Check disabled items, nested menus, search, stale choices and changes to the frontmost window. Switch between direct touch and trackpad, reach all edges while zoomed and verify finger scrolling in both directions.
 4. Repeat arrows and deletion. Release, disconnect and change the modifier mapping while keys are down. Confirm releases stop repeats and shortcuts fire once. Forget temporary test pairings on both devices.
 
+## 0.2 preview and subsequent source work
+
+* **39 shared tests passed** on the M4. Tests include control preferences, app selection expiry, interface restrictions, video profiles, render counting, clipboard bounds and file exchange. A generated 524,301-byte payload crossed the authenticated loopback link after approval and matched the original. No real clipboard or personal files were used.
+* The development-signed Mac host, simulator test target, unsigned device target and Release IPA compiled. The 0.2.0 Mac app was installed and launched. The local release kit passed its loopback source, icon and IPA checks. The initial 0.1.0 GitHub release also passed checksum and feed verification after downloading it again.
+* **Scripts/loopback-test passed** with six alternating decoded color samples per stage. Run it after building the Debug Mac host. The only source was a panel owned by the probe. The four streams exercised the initial display description, window choice, a lower-power profile and explicit return. This exercises real capture, encoding, transport and decoding through a test host and receiver. It does not validate desktop pixels, iPad presentation or live input.
+* The isolated simulator probe installed but its launch stalled before a connection. The test app was removed. The normal simulator update was stopped when it also stalled. The simulator was shut down with the previous client still present. No simulator trust was added. No new physical installation was attempted.
+* After the build pause, pointer speed, drag timing, keyboard behavior, Pencil style editing, refit, discovery, markup continuity and file-aware quality changes received source review only. Two additional test cases were written but have not run. Recheck these together at the next authorized build. No physical speed or latency result follows from the loopback tests.
+
 ## Performance
 
 The [original M4 probe](Research/README.md#local-encoder-experiment) measured synthetic submission-to-encoder-callback times. At 2420 × 1566 H.264 median was 8.39 ms and p95 was 8.85 ms. HEVC median was 9.01 ms and p95 was 9.40 ms. These exclude capture, input, radio transport, decoding, compositing and scan-out. Reproduction commands and the 1920-pixel comparison remain in the study. No M3 or iPad performance is inferred.

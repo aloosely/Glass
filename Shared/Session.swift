@@ -118,3 +118,39 @@ public struct FrameCounter {
     return Int((Double(total) / seconds).rounded())
   }
 }
+
+public struct ControlPreferences: Codable, Equatable {
+  public var trackpad = false
+  public var invertScroll = false
+  public var remap = 0
+  public var macStrip = true
+  public var pointerSpeed: Double?
+  public var autoKeyboard: Bool?
+  public var dragDelay: Double?
+  public var gain: Double { min(2, max(0.4, pointerSpeed ?? 1)) }
+  public var delay: Double { min(0.4, max(0.12, dragDelay ?? 0.23)) }
+  public init() {}
+  private static func key(_ host: String) -> String { "glass.controls." + host }
+
+  public static func load(for host: String, store: UserDefaults = .standard) -> Self {
+    if let data = store.data(forKey: key(host)),
+      let controls = try? JSONDecoder().decode(Self.self, from: data),
+      (0...2).contains(controls.remap)
+    {
+      return controls
+    }
+    var initial = Self()
+    initial.trackpad = store.bool(forKey: "trackpad")
+    initial.invertScroll = store.bool(forKey: "invertScroll")
+    initial.macStrip = store.object(forKey: "macStrip") as? Bool ?? true
+    let remap = store.integer(forKey: "remap")
+    initial.remap = (0...2).contains(remap) ? remap : 0
+    return initial
+  }
+  public func save(for host: String, store: UserDefaults = .standard) {
+    if let data = try? JSONEncoder().encode(self) { store.set(data, forKey: Self.key(host)) }
+  }
+  public static func remove(for host: String, store: UserDefaults = .standard) {
+    store.removeObject(forKey: key(host))
+  }
+}

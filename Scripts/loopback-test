@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+dir=$(mktemp -d "$PWD/.build/loopback.XXXXXX")
+cleanup() {
+  if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+d="$PWD/.build/Xcode/Build/Products/Debug"
+xcrun swiftc -parse-as-library -swift-version 5 -I "$d" "$d/GlassCore.o" Host/Capture.swift Scripts/SessionProbe/Server.swift -o "$dir/Probe"
+xcrun swiftc -parse-as-library -swift-version 5 -I "$d" "$d/GlassCore.o" Scripts/SessionProbe/Receiver.swift -o "$dir/Receiver"
+"$dir/Probe" "$dir/config" &
+server=$!
+for i in {1..100}; do
+  if [[ -s "$dir/config" ]]; then break; fi
+  sleep 0.2
+done
+"$dir/Receiver" "$dir/config"
+wait "$server"
+server=

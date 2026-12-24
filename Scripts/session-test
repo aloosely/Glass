@@ -1,0 +1,66 @@
+#!/bin/bash
+# Run on an idle, dedicated simulator. Build both Debug products first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+dir=$(mktemp -d "$PWD/.build/session.XXXXXX")
+device=${SIM_ID:?Set SIM_ID to a dedicated simulator identifier}
+bundle=com.brianchen.glass.sessionprobe
+booted=0
+installed=0
+cleanup() {
+  if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
+  if ((installed)); then xcrun simctl uninstall "$device" "$bundle" || true; fi
+  if ((booted)); then xcrun simctl shutdown "$device" || true; fi
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+xcrun simctl list devices available | grep -F "($device) (Shutdown)" || { echo 'Use a shut-down simulator'; exit 1; }
+products="$PWD/.build/Xcode/Build/Products"
+mac="$products/Debug"
+sim="$products/Debug-iphonesimulator"
+xcrun swiftc -parse-as-library -swift-version 5 -I "$mac" "$mac/GlassCore.o" Host/Capture.swift Scripts/SessionProbe/Server.swift -o "$dir/Probe"
+mkdir "$dir/src"
+cp Pad/*.swift "$dir/src/"
+python3 - "$dir/src" <<'PY'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1])
+client = src / 'Client.swift'
+code = client.read_text()
+assert '    browse()\n    let timer' in code
+client.write_text(code.replace('    browse()\n    let timer','    connectProbe()\n    let timer') + Path('Scripts/SessionProbe/Observe.swift').read_text())
+render = src / 'Renderer.swift'
+code = render.read_text()
+assert 'drawn?(submitted)' in code
+render.write_text(code.replace('drawn?(submitted)', '''drawn?(submitted)
+        if let contents = picture.presentation()?.contents, window?.isKeyWindow == true,
+          CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
+          observeProbe?(contents as! CGImage)
+        }'''))
+PY
+app="$dir/Glass.app"
+mkdir "$app"
+cp "$sim/Glass.app/Info.plist" "$app/"
+plutil -replace CFBundleIdentifier -string "$bundle" "$app/Info.plist"
+plutil -replace CFBundleName -string GlassProbe "$app/Info.plist"
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -I "$sim" "$sim/GlassCore.o" "$dir/src/"*.swift -o "$app/Glass"
+codesign --force --sign - "$app"
+echo 'Test client built'
+xcrun simctl boot "$device"
+booted=1
+xcrun simctl install "$device" "$app"
+installed=1
+echo 'Test client installed'
+"$dir/Probe" "$dir/config" &
+server=$!
+for i in {1..100}; do
+  if [[ -s "$dir/config" ]]; then break; fi
+  sleep 0.2
+done
+read -r port secret < "$dir/config"
+SIMCTL_CHILD_GLASS_PROBE_PORT="$port" SIMCTL_CHILD_GLASS_PROBE_SECRET="$secret" xcrun simctl launch "$device" "$bundle"
+wait "$server"
+server=

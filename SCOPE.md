@@ -2,7 +2,23 @@
 
 Glass turns an 11-inch iPad Pro into a touch surface for either MacBook Air. The first release should let Brian choose an awake Mac from the couch, open and edit a document, switch apps, mark up a frame with Pencil, and reconnect without going back to the Mac. The Mac has a menu bar host. Session controls on iPad disappear when dismissed.
 
-## Release order
+## Seven phases and the current preview
+
+Each row describes the native feature work in the preview and the remaining acceptance work. The implementation has reached Phase 7. A release still needs the physical tests below.
+
+| Phase | In the preview | Still open |
+| --- | --- | --- |
+| 1 · Control | Direct touch and trackpad modes, keyboard mapping, Mac shortcuts, pointer, window controls and displays | Paired editing session, Bluetooth hardware, reconnect during a drag |
+| 2 · Native interaction | App menus, running-app switcher, Focus tracking, text editor, Scribble and local zoom | Third-party app behavior, complex input methods and custom Accessibility controls |
+| 3 · Pencil | Hover, separate squeeze and double-tap preferences, Pencil-only ink, undo, redo and export | Physical Pencil Pro, third-party Mac tablet pressure and tilt |
+| 4 · Windows | Independent view-only capture, picker, explicit return and bring-forward on desktop | Interactive isolated window input, extended and virtual displays |
+| 5 · Connections | Trusted local sessions, automatic, LAN, Wi-Fi and Ethernet filters | Proof of direct radio and cable paths, M3 Air and network changes |
+| 6 · Performance | Adaptive resolution and bitrate, power-saving profile, separate render and decode rates | Physical latency, energy, sustained 60 fps and experimental 120 fps |
+| 7 · Extras | Per-Mac input preferences, opt-in text and file handoff, native menus, private distribution and recovery instructions | File picker verification, audio, previews, privacy controls and accessibility testing |
+
+The source is ahead of the installable preview. Per-Mac pointer speed, drag timing, automatic keyboard, per-tool ink choices, manual window refitting, discovery refinements and stream continuity changes await a consolidated build. The [test ledger](TESTING.md) separates the verification stages.
+
+## Acceptance priorities
 
 | Priority | What the user can do | What will establish readiness |
 | --- | --- | --- |
@@ -18,7 +34,7 @@ Work on reliability, performance and privacy accompanies each stage. The next ac
 ## What exists now
 
 * **Verified before this feature pass** — Two view-only desktop streams from the M4 Air reached the simulator presentation layer. The second observed at least 610 presentations and 609 sampled changes over 22.30 seconds at 2420 × 1566. No physical display timing is implied.
-* **Implemented, awaiting interactive verification** — Direct touch, adaptive window actions, mouse and trackpad events, Bluetooth keys, local zoom, display selection, Pencil pointer, PencilKit markup, native text and Scribble. The latest additions include on-demand searchable app menus, a relative trackpad with edge following, reverse finger scrolling, held-key behavior and video recovery.
+* **Implemented, awaiting interactive verification** — Direct touch, adaptive window actions, mouse and trackpad events, Bluetooth keys, local zoom, display selection, Pencil pointer, PencilKit markup, native text and Scribble. The latest additions include searchable app menus, a relative trackpad with edge following, keyboard shortcuts, a running-app switcher, profile selection, per-Mac input settings and session-only clipboard approval.
 * **Window capture verified locally** — The Mac can capture and decode a changing test window in isolation. The iPad picker and window stream need a paired test. Window selection is off until enabled on the Mac. Control is restricted to full desktop sessions.
 * **Hardware checks outstanding** — M5 iPad GPU and Pencil, M3 Air, Bluetooth and Magic Keyboard, physical network path and sustained performance. See the [test ledger](TESTING.md).
 
@@ -31,7 +47,7 @@ Work on reliability, performance and privacy accompanies each stage. The next ac
 | 120 Hz | Separate local cursor, zoom and ink refresh from the video source. Require a true high-refresh source and count unique frames through presentation before claiming 120 fps. |
 | Mac drawing apps | Investigate pressure and tilt first, then roll and application-specific support. Verify in named Mac apps before offering a professional drawing mode. |
 | Optional workflows | Evaluate Mac app launch, trackpad gestures for Spaces and Mission Control, app-directed pinch, accessibility-based window sizing and a pointer-following magnifier. |
-| Privacy-sensitive extras | Audio, text clipboard, file handoff and private-network access away from home require explicit per-feature consent and separate validation. Recording, persistent thumbnails, display darkening and automatic Mac locking are outside the first release. |
+| Privacy-sensitive extras | Text and file transfer require separate per-connection permissions on the Mac. Audio and private-network access away from home require separate consent and validation. Recording, persistent thumbnails, display darkening and automatic Mac locking are outside the first release. |
 
 ## Independence
 

@@ -6,13 +6,26 @@ import SwiftUI
 @main struct HostApp: App {
   @StateObject private var host = Host()
   var body: some Scene {
-    MenuBarExtra(
-      "Glass Host",
-      systemImage: host.sharing
-        ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
-    ) {
+    MenuBarExtra {
       HostPanel(host: host)
+    } label: {
+      HostSymbol(exchange: host.exchange, sharing: host.sharing)
     }.menuBarExtraStyle(.window)
+  }
+}
+
+private struct HostSymbol: View {
+  @ObservedObject var exchange: FileExchange
+  let sharing: Bool
+  var body: some View {
+    if exchange.phase == .offered || exchange.phase == .ready {
+      Label("Glass Host · File waiting", systemImage: "tray.and.arrow.down.fill")
+    } else {
+      Label(
+        "Glass Host",
+        systemImage: sharing ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
+      )
+    }
   }
 }
 
@@ -68,6 +81,16 @@ struct HostPanel: View {
           "The paired iPad can list titles and view individual windows, including covered content."
         )
         .font(.caption).foregroundStyle(.secondary)
+      }
+      if host.sharing {
+        Toggle("Exchange files this session", isOn: $host.shareFiles).toggleStyle(.switch)
+        if host.shareFiles {
+          if host.filesReady {
+            TransferPanel(host.exchange)
+          } else {
+            Text("Available while sharing a desktop.").font(.caption)
+          }
+        }
       }
       if host.control {
         Toggle("Share copied text this session", isOn: $host.shareText).toggleStyle(.switch)

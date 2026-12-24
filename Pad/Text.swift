@@ -60,7 +60,7 @@ extension Surface: UIIndirectScribbleInteractionDelegate {
     if editing == token { return }
     client.release()
     let strip = editor.inputAccessoryView as? UIToolbar
-    let show = UserDefaults.standard.object(forKey: "macStrip") as? Bool ?? true
+    let show = client.controls.macStrip
     if let strip {
       strip.items =
         [stripActions[0]] + (show ? Array(stripActions.dropFirst().dropLast(2)) : [])
@@ -174,11 +174,11 @@ extension Surface: UIIndirectScribbleInteractionDelegate {
     completion(editing == elementIdentifier ? editor : nil)
   }
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    guard live, editing == nil, client.control else {
+    guard live, editing == nil, client.control, !client.context.secure else {
       super.pressesBegan(presses, with: event)
       return
     }
-    let remap = UserDefaults.standard.integer(forKey: "remap")
+    let remap = client.controls.remap
     let ordered = presses.sorted {
       KeyboardState.isModifier($0.key?.keyCode.rawValue ?? 0)
         && !KeyboardState.isModifier($1.key?.keyCode.rawValue ?? 0)

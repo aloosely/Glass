@@ -1,6 +1,6 @@
 # Glass
 
-[Download Glass for iPad](https://github.com/aloosely/Glass/releases/latest) · [Install via AltStore Classic](INSTALL.md) · [Roadmap](SCOPE.md) · [Test results](TESTING.md)
+[Download Glass for iPad](https://github.com/aloosely/Glass/releases/latest) · [Install via AltStore Classic](INSTALL.md) · [Roadmap](SCOPE.md) · [Test results](TESTING.md) · [Resume development](HANDOFF.md)
 
 Glass is an independent iPad remote for two MacBook Airs. The Swift apps live in Host and Pad, with the protocol in Shared. See the private releases for the unsigned iPad app and an on-demand local AltStore feed.
 
@@ -35,11 +35,11 @@ The Mac installer launches `~/Applications/Glass Host.app`. Open its menu, check
 
 ## Using the new controls
 
-Hold two fingers still on the stream to open session controls. When the Mac allows remote control, use **Menus for** the active app to browse its commands. Switch **Finger input** from **Direct touch** to **Trackpad** for precise selection. Slide to move, tap to click, pause then drag to select and scroll with two fingers.
+Use the chooser’s connection menu to restrict discovery to Wi-Fi, Ethernet or a local network. Hold two fingers still on the stream to open session controls. When the Mac allows remote control, use **Menus for** the active app to browse its commands. Switch **Finger input** from **Direct touch** to **Trackpad** for precise selection. Slide to move, tap to click, pause then drag to select and scroll with two fingers.
 
 To try single-window viewing, turn on **Allow window selection** in Glass Host. Tap **Choose a window** in the iPad session menu. This exposes window titles and potentially covered content to the paired iPad. The connection begins on the desktop. Selecting a window changes the view and suspends input. It does not restrict the pairing to one window. Choose **Return to desktop** to resume the full display.
 
-See the [interaction guide](IMPLEMENTATION.md) for gestures and limits. Run `Scripts/glass window-test` to exercise capture and decoding of a dedicated test panel on the Mac.
+Version 0.2 adds a running app switcher, Mac shortcuts, custom Pencil gestures, a lower-power profile and opt-in text transfer. Keep the Mac and iPad on matching versions. See the [interaction guide](IMPLEMENTATION.md) for gestures and limits. Run `Scripts/glass window-test` to exercise capture and decoding of a dedicated test panel on the Mac.
 
 ## Original design brief
 

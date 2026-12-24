@@ -115,3 +115,28 @@ struct PencilSettings: View {
     }
   }
 }
+
+struct FileNotice: View {
+  @ObservedObject var exchange: FileExchange
+  let review: () -> Void
+  @State private var visible = false
+  var body: some View {
+    VStack {
+      if visible {
+        Button(action: review) {
+          Label(
+            exchange.phase == .ready ? "Save received file" : "Review incoming file",
+            systemImage: "tray.and.arrow.down"
+          ).padding(8)
+        }.buttonStyle(.glass).padding(.top, 16)
+      }
+      Spacer()
+    }
+    .task(id: exchange.phase) {
+      visible = exchange.phase == .offered || exchange.phase == .ready
+      guard visible else { return }
+      try? await Task.sleep(for: .seconds(6))
+      if !Task.isCancelled { visible = false }
+    }
+  }
+}

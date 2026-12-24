@@ -31,6 +31,10 @@ struct Root: View {
         if client.hasImage, let stream = client.stream, let display = client.display {
           Desktop(client: client, id: stream, screen: display.bounds)
             .id(stream).ignoresSafeArea()
+            .accessibilityAction(named: "Session controls") { client.showMenu() }
+          if client.presented && !client.menu && client.markup == nil {
+            FileNotice(exchange: client.exchange) { client.showMenu() }
+          }
         }
         if !client.presented {
           VStack(spacing: 18) {
@@ -103,8 +107,18 @@ struct Chooser: View {
           if client.route != .automatic {
             Button("Use automatic discovery") { client.route = .automatic }
           }
-          Text("Open Glass Host in the Mac menu bar and choose Pair iPad.").foregroundStyle(
-            .secondary)
+          Text(
+            client.route == .wired
+              ? "Connect an Ethernet adapter to iPad or switch to automatic discovery."
+              : "Open Glass Host in the Mac menu bar and choose Pair iPad."
+          ).foregroundStyle(.secondary)
+          if !client.remembered.isEmpty {
+            ForEach(client.remembered.keys.sorted(), id: \.self) { id in
+              Label((client.remembered[id] ?? id) + " · Offline", systemImage: "laptopcomputer")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("Look again") { client.browse() }
+          }
         }.padding(22)
       } else {
         VStack(spacing: 12) {
@@ -205,8 +219,6 @@ struct PairView: View {
 #endif
 struct Controls: View {
   @ObservedObject var client: Client
-  @AppStorage("remap") var remap = 0
-  @AppStorage("macStrip") var macStrip = true
   var body: some View {
     NavigationStack {
       Form {
@@ -238,6 +250,9 @@ struct Controls: View {
           Text(client.stats)
         }
         WorkspaceActions(client: client)
+        if client.display?.fileSharing == true {
+          Section("Exchange files") { TransferPanel(client.exchange) }
+        }
         if let display = client.display {
           Section("Display") {
             if display.allowsWindows == true {
@@ -261,6 +276,11 @@ struct Controls: View {
               .font(.footnote).foregroundStyle(.secondary)
             }
             if display.window != nil {
+              if display.canRefit == true {
+                Button("Refit resized window", systemImage: "arrow.up.left.and.arrow.down.right") {
+                  client.refitWindow()
+                }
+              }
               if display.canReveal == true {
                 Button("Bring forward on desktop", systemImage: "macwindow.on.rectangle") {
                   client.reveal()
@@ -286,13 +306,34 @@ struct Controls: View {
           }
           if client.control {
             Section {
-              Picker("Finger input", selection: $client.trackpad) {
+              Picker("Finger input", selection: $client.controls.trackpad) {
                 Text("Direct touch").tag(false)
                 Text("Trackpad").tag(true)
               }.pickerStyle(.segmented)
-              Toggle("Reverse finger scrolling", isOn: $client.invertScroll)
+              Toggle("Reverse finger scrolling", isOn: $client.controls.invertScroll)
+              if client.trackpad {
+                VStack(alignment: .leading) {
+                  LabeledContent(
+                    "Pointer speed",
+                    value: client.controls.gain.formatted(.percent.precision(.fractionLength(0))))
+                  Slider(
+                    value: Binding(
+                      get: { client.controls.gain }, set: { client.controls.pointerSpeed = $0 }),
+                    in: 0.4...2, step: 0.1
+                  ).accessibilityLabel("Pointer speed")
+                }
+              }
+              Picker(
+                "Hold before dragging",
+                selection: Binding(
+                  get: { client.controls.delay }, set: { client.controls.dragDelay = $0 })
+              ) {
+                Text("Short").tag(0.14)
+                Text("Standard").tag(0.23)
+                Text("Long").tag(0.36)
+              }
             } header: {
-              Text("Touch")
+              Text("Touch for this Mac")
             } footer: {
               Text(
                 client.trackpad
@@ -300,13 +341,18 @@ struct Controls: View {
                   : "Tap to click, swipe to scroll, or pause then drag. Use two fingers to pan the zoomed desktop."
               )
             }
-            Section("Accessories") {
-              Picker("Keyboard", selection: $remap) {
+            Section("Keyboard for this Mac") {
+              Picker("Keyboard", selection: $client.controls.remap) {
                 Text("Standard").tag(0)
                 Text("Swap Option and Command").tag(1)
                 Text("Swap Control and Command").tag(2)
               }
-              Toggle("Mac keys above the keyboard", isOn: $macStrip)
+              Toggle("Mac keys above the keyboard", isOn: $client.controls.macStrip)
+              Toggle(
+                "Open keyboard on text field taps",
+                isOn: Binding(
+                  get: { client.controls.autoKeyboard ?? false },
+                  set: { client.controls.autoKeyboard = $0 }))
             }
           }
           PencilSettings()

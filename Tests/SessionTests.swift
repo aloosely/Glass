@@ -102,3 +102,59 @@ final class SessionTests: XCTestCase {
     }
   }
 }
+
+extension SessionTests {
+  func testControlSettingsFollowMacAndForgetClearsOnlyOne() throws {
+    let suite = "GlassTest." + UUID().uuidString
+    let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    var first = ControlPreferences()
+    first.trackpad = true
+    first.autoKeyboard = true
+    first.pointerSpeed = 1.3
+    first.dragDelay = 0.36
+    first.remap = 1
+    first.save(for: "A", store: store)
+    var second = ControlPreferences.load(for: "B", store: store)
+    XCTAssertFalse(second.trackpad)
+    second.macStrip = false
+    second.save(for: "B", store: store)
+    XCTAssertEqual(ControlPreferences.load(for: "A", store: store), first)
+    ControlPreferences.remove(for: "A", store: store)
+    XCTAssertEqual(ControlPreferences.load(for: "A", store: store), ControlPreferences())
+    XCTAssertEqual(ControlPreferences.load(for: "B", store: store), second)
+  }
+}
+
+extension SessionTests {
+  func testInteractionSettingsMigrateWithoutLosingPreferences() throws {
+    let data = Data(#"{"trackpad":true,"invertScroll":false,"remap":2,"macStrip":false}"#.utf8)
+    var prefs = try JSONDecoder().decode(ControlPreferences.self, from: data)
+    XCTAssertTrue(prefs.trackpad)
+    XCTAssertEqual(prefs.gain, 1)
+    XCTAssertEqual(prefs.delay, 0.23)
+    XCTAssertNil(prefs.autoKeyboard)
+    prefs.pointerSpeed = 10
+    prefs.dragDelay = -1
+    XCTAssertEqual(prefs.gain, 2)
+    XCTAssertEqual(prefs.delay, 0.12)
+  }
+
+  func testLocalMarkupContinuityRequiresSameSource() throws {
+    let rect = CGRect(x: 0, y: 0, width: 1200, height: 800)
+    let screen = Display(8, "Example", rect)
+    var next = screen
+    next.profile = .balanced
+    XCTAssertTrue(next.continuesView(of: screen))
+    XCTAssertFalse(next.continuesView(of: nil))
+    XCTAssertFalse(next.continuesView(of: Display(9, "Example", rect)))
+    next.window = WindowOption(application: "Preview", title: "File")
+    XCTAssertFalse(next.continuesView(of: screen))
+    var resized = next
+    resized.bounds.size.width = 600
+    XCTAssertFalse(next.continuesView(of: resized))
+    var other = next
+    other.window = WindowOption(application: "Preview", title: "File")
+    XCTAssertFalse(other.continuesView(of: next))
+  }
+}
