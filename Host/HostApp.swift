@@ -183,8 +183,8 @@ struct HostPanel: View {
           }
         }
       }.padding(20)
-    }.scrollBounceBehavior(.basedOnSize).frame(width: 348).frame(
-      maxHeight: min(620, (NSScreen.main?.visibleFrame.height ?? 780) - 70)
+    }.scrollBounceBehavior(.basedOnSize).frame(
+      width: 348, height: min(620, (NSScreen.main?.visibleFrame.height ?? 780) - 70)
     ).onAppear { host.permissions() }
   }
   func settings(_ key: String) {
