@@ -9,6 +9,51 @@ final class MediaTests: XCTestCase {
   func testExtendedDesktopAt120EncoderSetting() throws {
     try loopback(.hevc, width: 2420, height: 1668, nv12: true, fps: 120)
   }
+  func testMultiFrame120FpsFullRangeHEVC() throws {
+    let width = 2420
+    let height = 1668
+    let encoder = try Encoder(
+      width: width, height: height, codec: .hevc, bitrate: 55_000_000, fps: 120, wideColor: true)
+    let decoder = Decoder(.hevc, width: width, height: height, nativeVideo: true, fullRange: true, fps: 120)
+    var image: CVPixelBuffer?
+    XCTAssertEqual(
+      CVPixelBufferCreate(
+        nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &image), 0)
+    let buffer = try XCTUnwrap(image)
+    let stream = UUID()
+    var decoded = 0
+    for i in 1...15 {
+      CVPixelBufferLockBaseAddress(buffer, [])
+      let y = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!
+      let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+      memset(y, Int32((i * 15) & 0xFF), stride * height)
+      memset(
+        CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!, 128,
+        CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * (height / 2))
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      let exp = expectation(description: "frame \(i)")
+      let pts = CMTime(value: Int64(i), timescale: 120)
+      try encoder.encode(buffer, stream: stream, number: UInt64(i), time: pts) { frame in
+        guard let frame, !frame.bytes.isEmpty else {
+          XCTFail("Dropped frame \(i)")
+          exp.fulfill()
+          return
+        }
+        do {
+          try decoder.decode(frame) { out in
+            if out != nil { decoded += 1 }
+            exp.fulfill()
+          }
+        } catch {
+          XCTFail("Decode failed on frame \(i): \(error)")
+          exp.fulfill()
+        }
+      }
+      wait(for: [exp], timeout: 2)
+    }
+    XCTAssertEqual(decoded, 15)
+  }
   func testH264() throws { try loopback(.h264) }
   func testHEVC() throws { try loopback(.hevc) }
   func testDesktopSizeH264() throws {

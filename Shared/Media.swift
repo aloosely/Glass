@@ -66,8 +66,7 @@ public final class Encoder {
     frameRate = Int32(fps)
     rewriteLevel = codec == .hevc ? Self.hevcLevel(width: width, height: height, fps: fps, bitrate: bitrate) : nil
     let spec: [CFString: Any] = [
-      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
-      kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
     ]
     var value: VTCompressionSession?
     try check(
@@ -81,8 +80,9 @@ public final class Encoder {
     session = value
     // Apple Silicon's hardware HEVC encoder enters a slow power-saving mode after
     // 3 * ExpectedFrameRate frames (~3s at 60/120). Setting ExpectedFrameRate to
-    // 60_000 keeps full hardware clock speed (~6-8 ms/frame at 120 fps), while
-    // patching VPS/SPS general_level_idc preserves standard decoder compatibility.
+    // 60_000 (without EnableLowLatencyRateControl, which divides bitrate by
+    // ExpectedFrameRate and drops every frame!) keeps full hardware clock speed
+    // (~6-10 ms/frame at 120 fps), while patching VPS/SPS preserves standard levels.
     let expectedRate = codec == .hevc ? 60_000 : fps
     var properties: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: true,
