@@ -7,17 +7,17 @@
       "developerName": "aloosely",
       "subtitle": "Your Mac on iPad",
       "category": "utilities",
-      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.3.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.4.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
       "localizedDescription": "Connect to Glass Host on a paired Mac. Mirror a display, choose a window, navigate with touch or a trackpad, and annotate with Apple Pencil. Requires iPadOS 26 or later and the matching Glass Host on macOS 26 or later. Find Mac setup instructions at github.com/aloosely/Glass.",
       "versions": [
         {
-          "version": "0.3.0",
-          "buildVersion": "3",
+          "version": "0.4.0",
+          "buildVersion": "4",
           "date": "2026-12-24",
-          "size": 1398112,
+          "size": 1468485,
           "minOSVersion": "26.0",
-          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.3.0/Glass.ipa",
-          "sha256": "99987e2d5c7af9b1adfe3a936109c3fb17562de8d947235efbdde449837dd701"
+          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.4.0/Glass.ipa",
+          "sha256": "5c3d4e2374a4bf96462152c28103e4f82d3a5013df5ae363aed874910241fe22"
         }
       ],
       "appPermissions": {
@@ -33,6 +33,6 @@
   "tintColor": "#2370D9",
   "news": [],
   "website": "https://github.com/aloosely/Glass",
-  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.3.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.4.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
   "subtitle": "Your Mac on iPad"
 }
