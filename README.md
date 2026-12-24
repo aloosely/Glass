@@ -1,6 +1,12 @@
 # Glass
 
-An independent iPad remote for two MacBook Airs. Open **index.html** in a browser to explore the offline prototype. No server, account or connection to a Mac is involved. Sample desktop pictures and app icons come from local macOS resources for this personal mockup.
+[Download Glass for iPad](https://github.com/aloosely/Glass/releases/latest) · [Install via AltStore Classic](INSTALL.md) · [Roadmap](SCOPE.md) · [Test results](TESTING.md)
+
+Glass is an independent iPad remote for two MacBook Airs. The Swift apps live in Host and Pad, with the protocol in Shared. See the private releases for the unsigned iPad app and an on-demand local AltStore feed.
+
+## Design prototype
+
+Open **index.html** in a browser to explore the offline prototype. No server, account or connection to a Mac is involved. Sample desktop pictures and app icons come from local macOS resources for this personal mockup.
 
 ## Run the native apps
 

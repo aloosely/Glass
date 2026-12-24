@@ -28,6 +28,8 @@ targets:
     info:
       path: Host/Info.plist
       properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         LSUIElement: true
         NSLocalNetworkUsageDescription: Allow your iPad to find this Mac and connect to Glass.
         NSBonjourServices: [_glasspad._tcp]
@@ -47,6 +49,8 @@ targets:
     info:
       path: Pad/Info.plist
       properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         NSLocalNetworkUsageDescription: Find your Macs and connect over an encrypted local link.
         NSBonjourServices: [_glasspad._tcp]
         NSCameraUsageDescription: Scan the pairing code shown by Glass Host on your Mac.

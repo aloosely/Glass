@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="$PWD/.build/ReleaseKit"
+mkdir -p "$out"
+stage=$(mktemp -d "$PWD/.build/ipa.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+xcodebuild -quiet -project Glass.xcodeproj -scheme Glass -configuration Release \
+  -derivedDataPath "$PWD/.build/Xcode" -destination generic/platform=iOS \
+  CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
+mkdir "$stage/Payload"
+app="$stage/Payload/Glass.app"
+ditto --norsrc --noextattr ".build/Xcode/Build/Products/Release-iphoneos/Glass.app" "$app"
+xcrun lipo -verify_arch arm64 "$app/Glass"
+[[ $(plutil -extract DTPlatformName raw "$app/Info.plist") == iphoneos ]]
+[[ ! -e "$app/embedded.mobileprovision" && ! -e "$app/Glass.debug.dylib" ]]
+(cd "$stage" && /usr/bin/zip -qrX Glass.ipa Payload)
+mv "$stage/Glass.ipa" "$out/Glass.ipa"
+cp Scripts/altstore.py "$out/"
+cp "Start Glass Source.command" "$out/"
+cp INSTALL.md "$out/"
+python3 "$out/altstore.py" --check
+(cd "$out" && /usr/bin/zip -qX "$stage/Glass-Source.zip" Glass.ipa altstore.py "Start Glass Source.command" INSTALL.md)
+mv "$stage/Glass-Source.zip" "$out/"
+(cd "$out" && shasum -a 256 Glass.ipa Glass-Source.zip > SHA256SUMS && cat SHA256SUMS)
