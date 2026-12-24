@@ -10,7 +10,9 @@ private func check(_ status: OSStatus) throws {
 public final class Encoder {
   private let session: VTCompressionSession
   private let frameRate: Int32
-  public init(width: Int, height: Int, codec: Codec, bitrate: Int, fps: Int = 60) throws {
+  public init(
+    width: Int, height: Int, codec: Codec, bitrate: Int, fps: Int = 60, wideColor: Bool = false
+  ) throws {
     guard fps == 30 || fps == 60 || fps == 120 else { throw Packet.Failure.invalid }
     frameRate = Int32(fps)
     let spec: [CFString: Any] = [
@@ -29,7 +31,8 @@ public final class Encoder {
     session = value
     let properties: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: true,
-      kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
+      kVTCompressionPropertyKey_ColorPrimaries: wideColor
+        ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
       kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_sRGB,
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
@@ -43,8 +46,9 @@ public final class Encoder {
   deinit { VTCompressionSessionInvalidate(session) }
   public func setRate(_ rate: Int) {
     guard rate > 0 else { return }
-    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
-                         value: NSNumber(value: rate))
+    VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_AverageBitRate,
+      value: NSNumber(value: rate))
   }
   public func encode(
     _ image: CVPixelBuffer, stream: UUID, number: UInt64, time: CMTime,
@@ -88,8 +92,8 @@ public final class Decoder {
     size = CGSize(width: width, height: height)
   }
   deinit { if let session { VTDecompressionSessionInvalidate(session) } }
-  // Decode synchronously on a serial worker. The peer cannot advance more than
-  // three access units past the last decoded acknowledgement.
+  // Decode in dependency order on a serial worker. FlightWindow bounds the
+  // number of unacknowledged access units at the sender.
   public func decode(_ frame: VideoFrame, output: @escaping (CVPixelBuffer?) -> Void) throws {
     if frame.sets != sets {
       guard frame.sets.count == (codec == .h264 ? 2 : 3) else { throw Packet.Failure.invalid }
@@ -101,7 +105,8 @@ public final class Decoder {
       else { throw Packet.Failure.invalid }
       var next: VTDecompressionSession?
       let attrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: nativeVideo ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
+        kCVPixelBufferPixelFormatTypeKey: nativeVideo
+          ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
         kCVPixelBufferMetalCompatibilityKey: true,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
       ]

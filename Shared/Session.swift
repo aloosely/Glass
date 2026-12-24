@@ -20,6 +20,7 @@ public enum Route: String, CaseIterable {
 
 public enum StreamProfile: String, CaseIterable, Codable {
   case automatic = "Adaptive"
+  case text = "Sharp text"
   case balanced = "Balanced"
   case economy = "Save power"
   case highRefresh = "Up to 120 fps"
@@ -27,7 +28,7 @@ public enum StreamProfile: String, CaseIterable, Codable {
   public var frameRate: Int { self == .economy ? 30 : (self == .highRefresh ? 120 : 60) }
   public var minimumLevel: Int {
     switch self {
-    case .automatic, .highRefresh: return 0
+    case .automatic, .text, .highRefresh: return 0
     case .balanced: return 1
     case .economy: return 2
     }

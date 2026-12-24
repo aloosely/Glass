@@ -27,6 +27,8 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   private var impulse = ScrollMotion()
   private var panScroll = false
   private var pinchSession = false
+  private var pairStart: [UITouch: CGPoint] = [:]
+  private let contact = UIView(frame: CGRect(x: 0, y: 0, width: 38, height: 38))
   private var cancelledCoast = false
   private var wheel = CGPoint.zero
   private var panel: UIView?
@@ -62,6 +64,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     isMultipleTouchEnabled = true
     backgroundColor = .black
     addSubview(renderer)
+    #if !targetEnvironment(simulator)
+      renderer.configureColor(wide: client.display?.wideColor == true)
+      renderer.sharp = client.display?.profile == .text
+      renderer.visible = { [weak client] n, lag in client?.didPresent(id, n, lag: lag) }
+    #endif
     renderer.drawn = { [weak client] n in client?.didDraw(id, n) }
     client.paint = { [weak self] in self?.renderer.update($0, $1) }
     client.snapshot = { [weak self] in self?.renderer.freeze() }
@@ -74,6 +81,13 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     pointer.backgroundColor = .black.withAlphaComponent(0.6)
     pointer.isUserInteractionEnabled = false
     pointer.isHidden = true
+    contact.isUserInteractionEnabled = false
+    contact.isHidden = true
+    contact.layer.cornerRadius = 19
+    contact.layer.borderColor = UIColor.white.cgColor
+    contact.layer.borderWidth = 1.5
+    contact.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.23)
+    addSubview(contact)
     addSubview(pointer)
     let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
     hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
@@ -147,6 +161,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     if live && client.control { becomeFirstResponder() }
   }
   func cancelLocal() {
+    contact.isHidden = true
     motion?.invalidate()
     motion = nil
     touch = nil
@@ -197,8 +212,9 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     if request != client.keyboardRequest {
       request = client.keyboardRequest
       let scribble = client.requestDraft
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-        self?.beginEntry(draft: scribble)
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.editing == nil else { return }
+        self.beginEntry(draft: scribble)
       }
     }
     if let date = autoOffer, (0.06...1).contains(Date().timeIntervalSince(date)), touch == nil,
@@ -275,9 +291,16 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     guard live, client.control, editing == nil, !pinching, g.state == .ended,
       let p = trackpad ? cursor : map?.remote(g.location(in: self))
     else { return }
-    client.send(.pointer(p, .down, right: true, count: 1))
-    client.send(.pointer(p, .up, right: true, count: 1))
+    tapAt(p, right: true, count: 1)
     feedback(p)
+  }
+  private func tapAt(_ point: CGPoint, right: Bool, count: Int) {
+    if client.display?.lowLatency == true {
+      client.send(.tap(point, right: right, count: count))
+    } else {
+      client.send(.pointer(point, .down, right: right, count: count))
+      client.send(.pointer(point, .up, right: right, count: count))
+    }
   }
   private func feedback(_ point: CGPoint) {
     guard let local = map?.cursorLocation(point) else { return }
@@ -325,7 +348,12 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     if g.state == .began {
       let travel = g.translation(in: self)
       anchor = CGPoint(x: p.x - travel.x, y: p.y - travel.y)
-      pinchSession = pinching
+      let deltas = pairStart.map { touch, start in
+        let point = touch.location(in: self)
+        return CGPoint(x: point.x - start.x, y: point.y - start.y)
+      }
+      pinchSession = pinching || (deltas.count == 2 && TwoFingerIntent.zoom(deltas[0], deltas[1]))
+      pairStart.removeAll()
       panScroll = client.control && (trackpad || map?.canPan == false)
       if trackpad { showCursor() }
       if let target = trackpad ? cursor : map?.remote(anchor) {
@@ -422,7 +450,12 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     motion?.invalidate()
     motion = nil
     if touch?.type == .pencil && t.type == .direct { return }
+    pairStart.removeAll()
     if touch != nil || touches.count > 1 {
+      for finger in event?.allTouches ?? touches
+      where finger.view === self && finger.type == .direct {
+        pairStart[finger] = finger.location(in: self)
+      }
       client.release()
       return
     }
@@ -455,6 +488,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       return
     }
     if tracking { return }
+    if client.control || client.pressControls {
+      contact.center = start
+      contact.isHidden = false
+    }
     if let r = client.context.frame, let id = client.context.window {
       if r.contains(p), p.y - r.minY < 32 { title = id }
       resize = r.insetBy(dx: -6, dy: -6).contains(p) && !r.insetBy(dx: 6, dy: 6).contains(p)
@@ -520,6 +557,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       case .scroll: scrolling = true
       }
     }
+    contact.isHidden = true
     if held {
       move(p)
     } else {
@@ -533,6 +571,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     guard live, let t = touch, touches.contains(t) else { return }
     touch = nil
+    contact.isHidden = true
     pointer.isHidden = true
     let p = t.preciseLocation(in: self)
     let dt = t.timestamp - startTime
@@ -560,7 +599,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       if !movedPointer {
         right = dt >= 0.45
         if right { clicks = 1 }
-        press()
+        tapAt(cursor ?? origin, right: right, count: clicks)
       }
       if held { client.send(.pointer(cursor ?? origin, .up, right: right, count: clicks)) }
       held = false
@@ -589,11 +628,12 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
         client.send(.window(.zoom, title))
         return
       }
-      press()
+      tapAt(origin, right: right, count: clicks)
       if client.control { feedback(origin) }
+    } else {
+      let destination = map?.remote(p) ?? map?.remote(last) ?? origin
+      client.send(.pointer(destination, .up, right: right, count: clicks))
     }
-    let destination = tap ? origin : (map?.remote(p) ?? map?.remote(last) ?? origin)
-    client.send(.pointer(destination, .up, right: right, count: clicks))
     held = false
     if let title, dt < 0.38, abs(p.x - start.x) > bounds.width * 0.18,
       abs(p.y - start.y) < abs(p.x - start.x) * 0.55

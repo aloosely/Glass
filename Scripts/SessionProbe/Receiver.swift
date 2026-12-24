@@ -32,9 +32,11 @@ final class Receiver {
   }
   private func receive(_ packet: Packet) {
     switch packet {
+    case .message(.mediaOffer(let ticket, let port, let key)):
+      channel.joinMedia(ticket, port: port, key: key, route: .lan)
     case .message(.tick(let t)): channel.send(.echo(t))
     case .message(.stream(let id, let display, _, let codec, let width, let height, let enabled)):
-      guard !enabled, width == 480, height == 300, id != current,
+      guard channel.split, !enabled, width == 480, height == 300, id != current,
         (display.window != nil) == (mode == 1 || mode == 2),
         display.profile == (mode >= 2 ? .economy : .automatic)
       else { exit(3) }

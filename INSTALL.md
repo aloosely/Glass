@@ -14,6 +14,10 @@ https://raw.githubusercontent.com/aloosely/Glass/main/source.json
 
 The source serves the unsigned iPad app from [GitHub Releases](https://github.com/aloosely/Glass/releases/latest). You can use the same URL for future releases. No GitHub login, access token or local web server is needed. If you previously added **Glass Personal**, switch to the public source to receive updates without the local launcher.
 
+## Updating an existing installation
+
+For 0.5.0 use Glass Host 0.5.0 and update the existing iPad installation using the same AltStore source and Apple account. Keep your current pairing. In the session panel, **Split** next to the bitrate indicates that Glass negotiated separate connections for input and media. USB uses one connection. **P3** shows that wide color is active. Begin with **Adaptive** and compare **Sharp text** on the same screen if small fonts look soft.
+
 ## Install the IPA manually
 
 1. Download **Glass.ipa** from the [latest release](https://github.com/aloosely/Glass/releases/latest) in Safari and save it to Files.

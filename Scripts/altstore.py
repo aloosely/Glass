@@ -35,6 +35,10 @@ def assets(base, package=ipa):
     item = dict(version=info["CFBundleShortVersionString"], buildVersion=info["CFBundleVersion"],
                 date=date, size=len(binary), minOSVersion=info["MinimumOSVersion"],
                 downloadURL=base + "/Glass.ipa", sha256=hashlib.sha256(binary).hexdigest())
+    if item["version"] == "0.5.0":
+        item["localizedDescription"] = ("Install Glass Host 0.5.0 on the Mac. Updated frame pacing, "
+                                        "separate input and media connections, more precise taps and "
+                                        "scrolling, keyboard fixes, Sharp text and presentation timing.")
     permissions = {k: v for k, v in info.items() if k.endswith("UsageDescription")}
     entry = dict(name="Glass", bundleIdentifier=info["CFBundleIdentifier"], developerName="Glass",
                  subtitle="Your Mac on iPad", category="utilities", iconURL=base + "/icon.png",

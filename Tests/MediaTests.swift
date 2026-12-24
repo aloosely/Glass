@@ -101,9 +101,13 @@ final class MediaTests: XCTestCase {
 }
 
 extension MediaTests {
-  func testRedPatchThroughNativeVideo() throws {
+  func testRedPatchThroughNativeVideo() throws { try checkPatch(wide: false) }
+  func testP3ThroughNativeVideo() throws { try checkPatch(wide: true) }
+
+  private func checkPatch(wide: Bool) throws {
     for codec in [Codec.hevc, .h264] {
-      let encoder = try Encoder(width: 640, height: 480, codec: codec, bitrate: 4_000_000)
+      let encoder = try Encoder(
+        width: 640, height: 480, codec: codec, bitrate: 4_000_000, wideColor: wide)
       let decoder = Decoder(codec, width: 640, height: 480, nativeVideo: true)
       var input: CVPixelBuffer?
       XCTAssertEqual(
@@ -131,6 +135,17 @@ extension MediaTests {
             try codec == .h264
             ? CMVideoFormatDescription(h264ParameterSets: frame.sets)
             : CMVideoFormatDescription(hevcParameterSets: frame.sets)
+          let primaries =
+            CMFormatDescriptionGetExtension(
+              format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String
+          XCTAssertEqual(
+            primaries,
+            (wide ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2)
+              as String)
+          let transfer =
+            CMFormatDescriptionGetExtension(
+              format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+          XCTAssertEqual(transfer, kCVImageBufferTransferFunction_sRGB as String)
           let matrix =
             CMFormatDescriptionGetExtension(
               format, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String

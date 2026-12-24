@@ -83,8 +83,10 @@ extension Mapping {
 // promote a finger to a drag or start scrolling.
 public enum FingerMotion: Equatable {
   case pending, drag, scroll
-  public static func resolve(distance: CGFloat, elapsed: Double, delay: Double,
-                             handle: Bool, clicks: Int) -> Self {
+  public static func resolve(
+    distance: CGFloat, elapsed: Double, delay: Double,
+    handle: Bool, clicks: Int
+  ) -> Self {
     guard distance >= (handle ? 7 : 10) else { return .pending }
     return handle || elapsed >= delay || clicks > 1 ? .drag : .scroll
   }
@@ -105,9 +107,13 @@ public struct ScrollMotion {
     last = time
     var delta = distance
     if axis == 0 {
-      if abs(distance.y) > abs(distance.x) * 2 { axis = 1 }
-      else if abs(distance.x) > abs(distance.y) * 2 { axis = 2 }
-      else { axis = 3 }
+      if abs(distance.y) > abs(distance.x) * 2 {
+        axis = 1
+      } else if abs(distance.x) > abs(distance.y) * 2 {
+        axis = 2
+      } else {
+        axis = 3
+      }
     }
     if axis == 1 { delta.x = 0 }
     if axis == 2 { delta.y = 0 }
@@ -135,5 +141,30 @@ public struct ScrollMotion {
 extension Mapping {
   public var canPan: Bool {
     image.width > viewport.width + 1 || image.height > viewport.height + 1
+  }
+}
+
+// Preserve subpixel motion from a high-rate trackpad or a zoomed viewport.
+public struct PixelScroll {
+  private var remainder = CGPoint.zero
+  private var last: Double?
+  public init() {}
+  public mutating func consume(_ dx: CGFloat, _ dy: CGFloat, at time: Double) -> CGPoint? {
+    guard abs(dx) < 10000, abs(dy) < 10000, time.isFinite else { return nil }
+    if let last, time - last > 0.12 { remainder = .zero }
+    last = time
+    let x = dx + remainder.x
+    let y = dy + remainder.y
+    let whole = CGPoint(x: x.rounded(), y: y.rounded())
+    remainder = CGPoint(x: x - whole.x, y: y - whole.y)
+    return whole == .zero ? nil : whole
+  }
+}
+
+public enum TwoFingerIntent {
+  public static func zoom(_ a: CGPoint, _ b: CGPoint) -> Bool {
+    let spread = hypot(a.x - b.x, a.y - b.y)
+    let travel = hypot(a.x + b.x, a.y + b.y)
+    return spread >= 6 && spread > travel * 0.65
   }
 }

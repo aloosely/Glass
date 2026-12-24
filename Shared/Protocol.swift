@@ -16,6 +16,7 @@ public enum WindowAction: String, Codable, CaseIterable {
 public enum ButtonPhase: String, Codable { case move, down, up }
 public enum Input: Codable {
   case pen(CGPoint, ButtonPhase, PenSample)
+  case tap(CGPoint, right: Bool, count: Int)
   case pointer(CGPoint, ButtonPhase, right: Bool, count: Int)
   case scroll(CGPoint, Double, Double)
   case key(Int, Bool)
@@ -39,6 +40,8 @@ public struct Display: Codable, Identifiable, Equatable {
   public var stylus: Bool?
   public var directTyping: Bool?
   public var diagnostics: Bool?
+  public var lowLatency: Bool?
+  public var wideColor: Bool?
   public var supportsHighRefresh: Bool { window == nil && (refreshHz ?? 0) >= 119 }
   public var canReveal: Bool?
   public var canRefit: Bool?
@@ -72,7 +75,13 @@ public struct Context: Codable, Equatable {
 }
 
 public enum Message: Codable {
-  case hello(version: Int, host: String, client: UUID, replacement: Data?)
+  case hello(
+    version: Int, host: String, client: UUID, replacement: Data?, split: Bool? = nil,
+    wideColor: Bool? = nil)
+  case mediaOffer(UUID, UInt16, Data)
+  case mediaBind(UUID)
+  case inputSample(UUID, Double, Input, UInt64)
+  case inputReceipt(UUID, UInt64, UInt64)
   case accepted
   case stream(UUID, Display, [Display], Codec, Int, Int, Bool)
   case select(UInt32, Codec)

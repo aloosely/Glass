@@ -96,7 +96,9 @@ final class ResponsivenessTests: XCTestCase {
     let base = quality.rate
     for _ in 0..<12 { XCTAssertFalse(quality.sample(milliseconds: 18)) }
     XCTAssertGreaterThan(quality.rate, base)
-    for _ in 0..<2 { XCTAssertFalse(quality.sample(milliseconds: 90)) }
+    XCTAssertFalse(quality.sample(milliseconds: 90))
+    XCTAssertGreaterThan(quality.rate, base)
+    for _ in 0..<5 { XCTAssertFalse(quality.sample(milliseconds: 90)) }
     XCTAssertLessThan(quality.rate, base)
     XCTAssertEqual(quality.width, 2420)
   }

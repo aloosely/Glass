@@ -66,13 +66,37 @@ public struct KeyboardState {
 }
 
 public enum KeyboardCommit: Equatable {
-  case text(String), key(Int), wait, draft
+  case text(String)
+  case key(Int)
+  case wait, draft
   public static func resolve(_ string: String, marked: Bool) -> Self {
     if marked || string.isEmpty { return .wait }
     if string == "\n" || string == "\r" { return .key(36) }
     if string == "\t" { return .key(48) }
     guard string.utf16.count <= 4096,
-      string.allSatisfy({ String($0).utf16.count <= 20 }) else { return .draft }
+      string.allSatisfy({ String($0).utf16.count <= 20 })
+    else { return .draft }
     return .text(string)
+  }
+}
+
+extension KeyboardCommit {
+  // macOS limits Unicode event payloads. Preserve extended grapheme clusters
+  // and use fewer event pairs when a draft or an IME commits a long string.
+  public static func chunks(_ text: String) -> [[UInt16]]? {
+    guard !text.isEmpty, text.utf16.count <= 4096 else { return nil }
+    var result = [[UInt16]]()
+    var segment = [UInt16]()
+    for character in text {
+      let units = String(character).utf16
+      guard units.count <= 20 else { return nil }
+      if segment.count + units.count > 20 {
+        result.append(segment)
+        segment.removeAll(keepingCapacity: true)
+      }
+      segment.append(contentsOf: units)
+    }
+    result.append(segment)
+    return result
   }
 }

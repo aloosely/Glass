@@ -133,12 +133,19 @@ struct Desktop: UIViewRepresentable {
   // The view retains one decoded buffer. Core Image scales and letterboxes it in
   // a Metal command buffer only when a frame or the local transform changes.
   final class Renderer: MTKView, MTKViewDelegate {
-    private let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    private var space = CGColorSpace(name: CGColorSpace.sRGB)!
+    func configureColor(wide: Bool) {
+      space = CGColorSpace(name: wide ? CGColorSpace.displayP3 : CGColorSpace.sRGB)!
+      (layer as? CAMetalLayer)?.colorspace = space
+    }
     private let ci: CIContext
     private let commands: MTLCommandQueue
     private let slots = DispatchSemaphore(value: 2)
     private var latest: CVPixelBuffer?
     private var number: UInt64 = 0
+    private var scheduled = false
+    var sharp = false
+    var visible: ((UInt64, Double) -> Void)?
     var drawn: ((UInt64) -> Void)?
     var mapping: Mapping? { didSet { setNeedsDisplay() } }
     init() {
@@ -160,12 +167,29 @@ struct Desktop: UIViewRepresentable {
     func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
       latest = buffer
       number = n
-      setNeedsDisplay()
+      // Flush a burst once on the next turn, without waiting for UIKit's
+      // next invalidation pass. Keep layout and GPU backpressure on demand.
+      guard !scheduled else { return }
+      scheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.scheduled = false
+        guard self.window != nil, self.mapping != nil else {
+          self.setNeedsDisplay()
+          return
+        }
+        self.draw()
+      }
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { setNeedsDisplay() }
     private func composite(_ size: CGSize) -> CIImage? {
       guard let mapping, let latest, bounds.width > 0, bounds.height > 0 else { return nil }
-      let src = CIImage(cvPixelBuffer: latest, options: [.colorSpace: space])
+      let source = CIImage(cvPixelBuffer: latest, options: [.colorSpace: space])
+      let src =
+        sharp
+        ? source.clampedToExtent().applyingFilter(
+          "CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.32]
+        ).cropped(to: source.extent) : source
       let r = mapping.image
       let x = size.width / bounds.width
       let y = size.height / bounds.height
@@ -177,7 +201,7 @@ struct Desktop: UIViewRepresentable {
     }
     func freeze() -> UIImage? {
       guard let image = composite(drawableSize),
-        let result = ci.createCGImage(image, from: image.extent)
+        let result = ci.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space)
       else { return nil }
       return UIImage(cgImage: result, scale: contentScaleFactor, orientation: .up)
     }
@@ -196,6 +220,13 @@ struct Desktop: UIViewRepresentable {
         image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
         colorSpace: space)
       let frame = number
+      drawable.addPresentedHandler { [weak self] shown in
+        let time = shown.presentedTime
+        guard time > 0 else { return }
+        DispatchQueue.main.async {
+          self?.visible?(frame, max(0, CACurrentMediaTime() - time))
+        }
+      }
       command.addCompletedHandler { [weak self, slots] buffer in
         slots.signal()
         guard buffer.status == .completed else { return }

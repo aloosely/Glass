@@ -39,6 +39,9 @@ final class Client: ObservableObject {
   private var run = UUID()
   private var sample = PerformanceSample()
   private var decodeTime = Timings(), drawTime = Timings(), readyTime = Timings()
+  private var probe = InteractionProbe()
+  private var visibleTime = Timings()
+  private var receivedAt = [UInt64: Double]()
   private var arrived = [UInt64: Double]()
   private var checkTimer: Timer?
   private var lastPulse = 0.0
@@ -64,6 +67,9 @@ final class Client: ObservableObject {
     sample.decodeP95 = decodeTime.p95()
     sample.drawP95 = drawTime.p95()
     sample.readyP95 = readyTime.p95()
+    sample.split = link?.split
+    sample.visibleP95 = visibleTime.sampledP95()
+    probe.report(to: &sample)
     sample.thermal = ProcessInfo.processInfo.thermalState.rawValue
     var entry = SessionLog.Entry(run: run)
     entry.ipad = sample
@@ -75,7 +81,8 @@ final class Client: ObservableObject {
     let next =
       "\(usb ? "USB" : (link?.path ?? "")) · \(codec.rawValue) · \(dimensions) · \(fps) fps · "
       + String(format: "%.1f Mbps", Double(sample.kbps) / 1000)
-    stats = next
+    stats =
+      next + (display?.wideColor == true ? " · P3" : "") + (link?.split == true ? " · Split" : "")
     receivedBytes = 0
     count = 0
     lastReport = time
@@ -325,7 +332,17 @@ final class Client: ObservableObject {
     link = l
     l.ready = { [weak self, weak l] in
       guard let self, self.link === l else { return }
-      l?.send(.hello(version: 1, host: mac.id, client: self.identity, replacement: replacement))
+      #if targetEnvironment(simulator)
+        let wideColor = false
+      #else
+        let wideColor = UIApplication.shared.connectedScenes.contains {
+          ($0 as? UIWindowScene)?.traitCollection.displayGamut == .P3
+        }
+      #endif
+      l?.send(
+        .hello(
+          version: 1, host: mac.id, client: self.identity, replacement: replacement,
+          split: !self.usb, wideColor: wideColor))
     }
     l.received = { [weak self, weak l] packet in
       guard let self, self.link === l else { return }
@@ -384,6 +401,12 @@ final class Client: ObservableObject {
   }
   private func receive(_ packet: Packet) {
     switch packet {
+    case .message(.mediaOffer(let ticket, let port, let key)):
+      guard !usb, stream == nil else { return }
+      link?.joinMedia(ticket, port: port, key: key, route: route)
+    case .message(.inputReceipt(let id, let token, let next)):
+      guard id == stream else { return }
+      probe.receipt(token, fence: next, now: now)
     case .message(.stream(let id, let display, let all, let codec, let w, let h, let enabled)):
       guard (1...8192).contains(w), (1...8192).contains(h), w * h <= 16_000_000,
         !display.bounds.isEmpty
@@ -498,6 +521,10 @@ final class Client: ObservableObject {
       sample.received += 1
       if arrived.count > 16 { arrived.removeAll(keepingCapacity: true) }
       arrived[frame.number] = receipt
+      #if !targetEnvironment(simulator)
+        receivedAt[frame.number] = receipt
+        if frame.number > 32 { receivedAt[frame.number - 32] = nil }
+      #endif
       queue.async { [weak self] in
         do {
           let start = ProcessInfo.processInfo.systemUptime
@@ -548,6 +575,12 @@ final class Client: ObservableObject {
       self.first = nil
     }
   }
+  func didPresent(_ id: UUID, _ n: UInt64, lag: Double) {
+    guard stream == id, let start = receivedAt.removeValue(forKey: n) else { return }
+    let time = now - lag
+    visibleTime.add(seconds: time - start)
+    probe.visible(n, now: time)
+  }
   func didDraw(_ id: UUID, _ n: UInt64) {
     guard stream == id else { return }
     if let start = arrived.removeValue(forKey: n) { drawTime.add(seconds: now - start) }
@@ -564,7 +597,13 @@ final class Client: ObservableObject {
     guard let link, let stream, presented, control, stamp > 0, now - heartbeat < 0.75 else {
       return false
     }
-    link.send(.input(stream, stamp, event))
+    if case .release = event {
+      link.send(.input(stream, stamp, event))
+    } else if display?.lowLatency == true, let tag = probe.begin(now: now) {
+      link.send(.inputSample(stream, stamp, event, tag))
+    } else {
+      link.send(.input(stream, stamp, event))
+    }
     return true
   }
   func release() {
@@ -731,6 +770,9 @@ final class Client: ObservableObject {
     drawTime = Timings()
     readyTime = Timings()
     arrived.removeAll()
+    receivedAt.removeAll()
+    visibleTime = Timings()
+    probe = InteractionProbe()
     audio.stop()
     exchange.detach()
     resetInput?()

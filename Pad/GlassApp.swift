@@ -420,16 +420,19 @@ struct Controls: View {
             ) {
               ForEach(
                 StreamProfile.allCases.filter {
-                  $0 != .highRefresh || display.supportsHighRefresh
+                  ($0 != .highRefresh || display.supportsHighRefresh)
+                    && ($0 != .text || display.lowLatency == true)
                 }, id: \.self
               ) { Text($0.rawValue).tag($0) }
             }
             Text(
-              profile == .economy
-                ? "Up to 30 fps and 1440 pixels on the long edge for windows."
-                : (profile == .highRefresh
-                  ? "120 fps target. Check rendered updates during motion."
-                  : "Up to 60 fps. Quality adjusts with the connection.")
+              profile == .text
+                ? "Prioritizes fine detail at up to 60 fps. Uses more bandwidth."
+                : profile == .economy
+                  ? "Up to 30 fps and 1440 pixels on the long edge for windows."
+                  : (profile == .highRefresh
+                    ? "120 fps target. Check rendered updates during motion."
+                    : "Up to 60 fps. Quality adjusts with the connection.")
             )
             .font(.footnote).foregroundStyle(.secondary)
           }

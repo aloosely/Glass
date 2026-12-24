@@ -20,7 +20,9 @@ public enum NetworkPolicy {
     sec_protocol_options_set_verify_block(options, { _, _, complete in complete(false) }, .global())
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
+    tcp.disableAckStretching = true
     let p = NWParameters(tls: tls, tcp: tcp)
+    p.serviceClass = .responsiveData
     p.includePeerToPeer = nearby
     p.prohibitedInterfaceTypes = [.cellular]
     return p
@@ -77,6 +79,11 @@ public final class Link {
     if p.usesInterfaceType(.wiredEthernet) { return "Ethernet" }
     return "Local network"
   }
+  private var side: Link?
+  private var listener: NWListener?
+  private var establishing: (() -> Void)?
+  private var clientPending = false
+  public private(set) var split = false
   private let connection: NWConnection
   private let reader = DispatchQueue(label: "glass.receive", qos: .userInitiated)
   // Access these three properties only on reader.
@@ -104,6 +111,10 @@ public final class Link {
   public func close() {
     guard !finished else { return }
     finished = true
+    establishing = nil
+    listener?.cancel()
+    listener = nil
+    detachSide()
     reader.async { [weak self] in self?.stopped = true }
     connection.cancel()
     closed()
@@ -111,24 +122,38 @@ public final class Link {
     received = { _ in }
     closed = {}
   }
-  public func sendSound(_ frame: SoundFrame) { if pending < 6 { write(.sound(frame)) } }
+  public func sendSound(_ frame: SoundFrame) {
+    if (split ? side?.pending ?? 6 : pending) < 6 { write(.sound(frame)) }
+  }
   public func send(_ m: Message) { write(.message(m)) }
   public func write(_ packet: Packet, completion: (() -> Void)? = nil) {
     guard !finished else { return }
-    guard pending < 128, let d = try? packet.encoded() else {
+    if split, let side, packet.onMediaConnection {
+      side.write(packet, completion: completion)
+      return
+    }
+    guard pending < 128 else {
       close()
       return
     }
     pending += 1
-    connection.send(
-      content: d,
-      completion: .contentProcessed { [weak self] error in
-        DispatchQueue.main.async {
-          guard let self, !self.finished else { return }
-          self.pending -= 1
-          if error != nil { self.close() } else { completion?() }
-        }
-      })
+    // Framing a large sync frame or file block must not block the UI.
+    reader.async { [weak self] in
+      guard let self, !self.stopped else { return }
+      guard let d = try? packet.encoded() else {
+        self.stopReading()
+        return
+      }
+      self.connection.send(
+        content: d,
+        completion: .contentProcessed { [weak self] error in
+          DispatchQueue.main.async {
+            guard let self, !self.finished else { return }
+            self.pending -= 1
+            if error != nil { self.close() } else { completion?() }
+          }
+        })
+    }
   }
   private func stopReading() {
     guard !stopped else { return }
@@ -157,6 +182,10 @@ public final class Link {
         self.queuedBytes += n
         DispatchQueue.main.async { [weak self] in
           guard let self, !self.finished else { return }
+          if self.clientPending, case .message(.stream) = packet {
+            // The host timed out before binding. It chose one connection.
+            self.detachSide()
+          }
           self.received(packet)
           self.reader.async {
             let resume = self.atCapacity
@@ -171,5 +200,132 @@ public final class Link {
       }
     }
   }
-  deinit { connection.cancel() }
+  deinit {
+    listener?.cancel()
+    connection.cancel()
+  }
+}
+
+extension Packet {
+  // The stream announcement stays ordered with its first keyframe.
+  var onMediaConnection: Bool {
+    switch self {
+    case .video, .sound, .message(.stream), .message(.file): return true
+    default: return false
+    }
+  }
+}
+
+extension Link {
+  // Only called after the normal pairing and authenticated hello. The random
+  // per-connection TLS credential is delivered over that encrypted channel,
+  // never advertised in Bonjour, persisted, or reused after reconnect.
+  public func offerMedia(timeout: Double = 1.6, start: @escaping () -> Void) {
+    guard !finished, establishing == nil, side == nil else { return }
+    let secret = NetworkPolicy.key()
+    let ticket = UUID()
+    let params = NetworkPolicy.parameters(secret)
+    params.serviceClass = .interactiveVideo
+    establishing = start
+    guard let server = try? NWListener(using: params) else {
+      finishOffer(false)
+      return
+    }
+    listener = server
+    server.stateUpdateHandler = { [weak self, weak server] state in
+      guard let self, let server, self.listener === server else { return }
+      switch state {
+      case .ready:
+        guard let port = server.port else {
+          self.finishOffer(false)
+          return
+        }
+        self.send(.mediaOffer(ticket, port.rawValue, secret))
+      case .failed, .waiting: self.finishOffer(false)
+      default: break
+      }
+    }
+    server.newConnectionHandler = { [weak self, weak server] connection in
+      guard let self, let server, self.listener === server, self.side == nil else {
+        connection.cancel()
+        return
+      }
+      let child = Link(connection)
+      self.side = child
+      child.received = { [weak self, weak child] packet in
+        guard let self, let child, self.side === child else { return }
+        if !self.split {
+          guard case .message(.mediaBind(let id)) = packet, id == ticket else {
+            self.finishOffer(false)
+            return
+          }
+          self.finishOffer(true)
+        } else if case .message(.file) = packet {
+          self.received(packet)
+        } else {
+          self.close()
+        }
+      }
+      child.closed = { [weak self, weak child] in
+        guard let self, let child, self.side === child else { return }
+        if self.split { self.close() } else { self.finishOffer(false) }
+      }
+      child.start()
+    }
+    server.start(queue: .main)
+    DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak server] in
+      guard let self, let server, self.listener === server else { return }
+      self.finishOffer(false)
+    }
+  }
+
+  private func finishOffer(_ success: Bool) {
+    guard let start = establishing, !finished else { return }
+    establishing = nil
+    listener?.cancel()
+    listener = nil
+    split = success
+    if !success { detachSide() }
+    start()
+  }
+
+  public func joinMedia(_ ticket: UUID, port: UInt16, key: Data, route: Route) {
+    guard !finished, side == nil, key.count == 32, port > 0,
+      let port = NWEndpoint.Port(rawValue: port),
+      case .hostPort(let host, _) = connection.currentPath?.remoteEndpoint ?? connection.endpoint
+    else { return }
+    let params = NetworkPolicy.parameters(key)
+    route.apply(to: params)
+    params.serviceClass = .interactiveVideo
+    let child = Link(NWConnection(host: host, port: port, using: params))
+    side = child
+    clientPending = true
+    child.ready = { [weak child] in child?.send(.mediaBind(ticket)) }
+    child.received = { [weak self, weak child] packet in
+      guard let self, let child, self.side === child else { return }
+      guard packet.onMediaConnection else {
+        self.close()
+        return
+      }
+      if self.clientPending {
+        guard case .message(.stream) = packet else { return }
+        self.clientPending = false
+        self.split = true
+      }
+      self.received(packet)
+    }
+    child.closed = { [weak self, weak child] in
+      guard let self, let child, self.side === child else { return }
+      if self.split { self.close() } else { self.detachSide() }
+    }
+    child.start()
+  }
+
+  private func detachSide() {
+    let old = side
+    side = nil
+    split = false
+    clientPending = false
+    old?.close()
+  }
 }

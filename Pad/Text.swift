@@ -60,13 +60,17 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     var actions = [UIBarButtonItem]()
     actions.append(
       UIBarButtonItem(
-        systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.finishEditor() }))
+        systemItem: .close,
+        primaryAction: UIAction { [weak self] _ in
+          guard let self else { return }
+          if self.draft { self.finishEditor() } else { self.entryAction() }
+        }))
     for (name, code) in [
       ("esc", 53), ("⇥", 48), ("⌘", 55), ("⌥", 58), ("⌃", 59), ("⇧", 56), ("←", 123), ("→", 124),
       ("↑", 126), ("↓", 125), ("↩", 36),
     ] {
       let item = UIBarButtonItem(
-        title: name, primaryAction: UIAction { [weak self] _ in self?.virtualKey(code) })
+        title: name, primaryAction: UIAction { [weak self] _ in self?.accessoryKey(code) })
       actions.append(item)
     }
     actions.append(UIBarButtonItem(systemItem: .flexibleSpace))
@@ -161,7 +165,15 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     case .draft:
       setDraft(true)
       return
-    case .key(let code): virtualKey(code)
+    case .key(let code):
+      if latch.isEmpty {
+        guard client.send(.fieldKey(code, token)) else {
+          setDraft(true)
+          return
+        }
+      } else {
+        chord(code)
+      }
     case .text(let value):
       if !latch.isEmpty {
         guard let ascii = value.lowercased().first?.asciiValue, value.count == 1,
@@ -226,6 +238,14 @@ extension Surface: UIIndirectScribbleInteractionDelegate, UIScribbleInteractionD
     editor.isHidden = true
     renderer.transform = .identity
     if live { becomeFirstResponder() }
+  }
+  private func accessoryKey(_ code: Int) {
+    guard editor.markedTextRange == nil else { return }
+    if !draft {
+      flushText()
+      guard !draft, editor.text.isEmpty else { return }
+    }
+    virtualKey(code)
   }
   private func virtualKey(_ code: Int) {
     guard live, editing == client.context.field, editing != nil else { return }

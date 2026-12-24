@@ -5,6 +5,7 @@ import GlassCore
 final class InputRouter {
   let ax = Accessibility()
   private var held = Set<CGKeyCode>()
+  private var scroll = PixelScroll()
   private var button: Bool?
   private var last = CGPoint.zero
   private let source = CGEventSource(stateID: .privateState)
@@ -31,6 +32,13 @@ final class InputRouter {
       return
     }
     switch input {
+    case .tap(let p, let right, let count):
+      guard button == nil, screen.contains(p) else {
+        release()
+        return
+      }
+      point(p, .down, right, count, screen, nil)
+      point(p, .up, right, count, screen, nil)
     case .pointer(let p, let phase, let right, let count):
       point(p, phase, right, count, screen, nil)
     case .pen(let p, let phase, let sample):
@@ -40,10 +48,12 @@ final class InputRouter {
       }
       point(p, phase, false, 1, screen, sample)
     case .scroll(let p, let dx, let dy):
-      guard screen.contains(p), abs(dx) < 10000, abs(dy) < 10000 else { return }
+      guard screen.contains(p),
+        let pixels = scroll.consume(dx, dy, at: ProcessInfo.processInfo.systemUptime)
+      else { return }
       let e = CGEvent(
-        scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(dy.rounded()),
-        wheel2: Int32(dx.rounded()), wheel3: 0)
+        scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(pixels.y),
+        wheel2: Int32(pixels.x), wheel3: 0)
       e?.location = p
       post(e)
     case .key(let code, let down):
@@ -61,17 +71,16 @@ final class InputRouter {
       post(repeatEvent)
     case .fieldKey(let code, let token):
       guard [36, 48, 51, 53, 123, 124, 125, 126].contains(code),
-            ax.matches(token, screen: screen) else { return }
+        ax.matches(token, screen: screen)
+      else { return }
       for down in [true, false] {
         post(CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down))
       }
     case .text(let text, let token):
-      guard !text.isEmpty, text.utf16.count <= 4096, ax.matches(token, screen: screen) else {
+      guard let chunks = KeyboardCommit.chunks(text), ax.matches(token, screen: screen) else {
         return
       }
-      for ch in text {
-        let units = Array(String(ch).utf16)
-        guard units.count <= 20 else { continue }
+      for units in chunks {
         for down in [true, false] {
           let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
           e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -119,6 +128,7 @@ final class InputRouter {
     post(e)
   }
   func release() {
+    scroll = PixelScroll()
     if let right = button {
       button = nil
       post(

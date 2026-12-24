@@ -41,10 +41,19 @@ def metrics(source, labels):
 print("Milliseconds               median    p95    max")
 metrics(host, [("roundTripMS","Heartbeat RTT"), ("encodeP95","Encoder p95"),
                ("ackP95","Send to decode ACK p95"), ("hostStallMS","Mac timer lateness"),
-               ("axP95","Focus polling p95")])
+               ("axP95","Focus polling p95"), ("writeP95","Socket write p95"),
+               ("inputWorkP95","Mac input work p95")])
 metrics(ipad, [("startMS","Stream to first draw"), ("decodeP95","Decoder p95"),
                ("readyP95","Receive to ready p95"), ("drawP95","Receive to draw p95"),
+               ("visibleP95","Receive to visible p95"), ("receiptP95","Input receipt RTT p95"),
+               ("nextFrameP95","Input to next frame p95"),
                ("mainStallMS","iPad timer lateness"), ("tickGapMS","Heartbeat spacing")])
+if any("split" in r for r in host + ipad):
+    print("Separate media connection", "used" if any(r.get("split") for r in host + ipad) else "inactive")
+if host:
+    print("Captures replaced", sum(r.get("replaced", 0) for r in host if type(r.get("replaced")) is int))
+if any("nextFrameP95" in r for r in ipad):
+    print("Next frame measures presentation after the Mac input fence. It may show unrelated motion.")
 if ipad:
     for key in ("received", "decoded", "rendered"):
         print(key.capitalize(), sum(r.get(key, 0) for r in ipad if type(r.get(key)) is int))

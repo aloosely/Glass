@@ -89,7 +89,17 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
         self.panel.display()
         link.send(.tick(self.stamp))
       }
-      start()
+      if CommandLine.arguments.contains("--split") {
+        link.offerMedia { [self] in
+          guard link.split else {
+            finish("Secondary connection unavailable")
+            return
+          }
+          start()
+        }
+      } else {
+        start()
+      }
     }
     link.received = { [self] packet in
       guard case .message(let message) = packet else {
@@ -144,7 +154,8 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
       do {
         let capture = try Capture(
           id: id, source: .window(window), width: 480, height: 300, codec: codec,
-          rate: 2_000_000, fps: source.profile!.frameRate
+          rate: 2_000_000, fps: source.profile!.frameRate,
+          wideColor: CommandLine.arguments.contains("--split") && stage < 2
         ) { frame in
           DispatchQueue.main.async {
             guard self.stream == id else { return }
@@ -152,7 +163,9 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
               self.finish("Encoding failed")
               return
             }
-            self.connection?.write(.video(frame))
+            self.connection?.write(.video(frame)) {
+              if self.stream == id { self.capture?.sent(frame.number) }
+            }
           }
         }
         self.capture = capture
