@@ -96,7 +96,6 @@ public final class Encoder {
       // Use a long safety interval so periodic IDR bursts don't stall pacing.
       kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 30,
       kVTCompressionPropertyKey_AverageBitRate: bitrate,
-      kVTCompressionPropertyKey_DataRateLimits: [max(bitrate / 8 * 135 / 100, 250_000), 1] as CFArray,
     ]
     if codec == .hevc {
       properties[kVTCompressionPropertyKey_ProfileLevel] = kVTProfileLevel_HEVC_Main_AutoLevel
@@ -125,9 +124,6 @@ public final class Encoder {
     VTSessionSetProperty(
       session, key: kVTCompressionPropertyKey_AverageBitRate,
       value: NSNumber(value: rate))
-    VTSessionSetProperty(
-      session, key: kVTCompressionPropertyKey_DataRateLimits,
-      value: [max(rate / 8 * 135 / 100, 250_000), 1] as CFArray)
   }
   public func encode(
     _ image: CVPixelBuffer, stream: UUID, number: UInt64, time: CMTime,

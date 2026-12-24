@@ -191,16 +191,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
           guard let self, self.active else { return }
           if let frame {
             self.flight.encoded(number, bytes: frame.bytes.count)
+            self.measured?(
+              Measurement(
+                number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
+                age: age,
+                outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
+                encode: completed - start, completed: completed, ageLimit: self.flight.ageLimit))
+            self.output(frame)
           } else {
+            // A single dropped/empty frame from VideoToolbox must never kill the stream.
             self.flight.cancel(number)
+            self.pump()
           }
-          self.measured?(
-            Measurement(
-              number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
-              age: age,
-              outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
-              encode: completed - start, completed: completed, ageLimit: self.flight.ageLimit))
-          self.output(frame)
         }
       }
     } catch { output(nil) }
