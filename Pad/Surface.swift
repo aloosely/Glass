@@ -65,6 +65,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     backgroundColor = .black
     addSubview(renderer)
     #if !targetEnvironment(simulator)
+      renderer.timing = client.timing
       renderer.configureColor(wide: client.display?.wideColor == true)
       renderer.sharp = client.display?.profile == .text
       renderer.visible = { [weak client] n, lag in client?.didPresent(id, n, lag: lag) }

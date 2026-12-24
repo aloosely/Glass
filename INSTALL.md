@@ -16,7 +16,7 @@ The source serves the unsigned iPad app from [GitHub Releases](https://github.co
 
 ## Updating an existing installation
 
-For 0.5.0 use Glass Host 0.5.0 and update the existing iPad installation using the same AltStore source and Apple account. Keep your current pairing. In the session panel, **Split** next to the bitrate indicates that Glass negotiated separate connections for input and media. USB uses one connection. **P3** shows that wide color is active. Begin with **Adaptive** and compare **Sharp text** on the same screen if small fonts look soft.
+For 0.5.1 use Glass Host 0.5.1 and update the existing iPad installation using the same AltStore source and Apple account. Keep your current pairing. In the session panel, **Split** next to the bitrate indicates that Glass negotiated separate connections for input and media. USB uses one connection. **P3** shows that wide color is active. Begin with **Adaptive** and compare **Sharp text** on the same screen if small fonts look soft.
 
 ## Install the IPA manually
 

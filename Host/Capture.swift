@@ -11,6 +11,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private var stream: SCStream?
   private var latest: CMSampleBuffer?
   private var flight: FlightWindow
+  struct Measurement {
+    let number: UInt64
+    let skipped: Int, local: Int, remote: Int, bytes: Int, outstanding: Int, pendingBytes: Int
+    let gap: Double?, wait: Double, encode: Double, completed: Double
+  }
+  private var latestAt = 0.0
+  private var gap: Double?
+  private var localBlocks = 0, remoteBlocks = 0, byteBlocks = 0
   private var skipped = 0
   private var active = true
   private let output: (VideoFrame?) -> Void
@@ -84,7 +92,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         as? [[SCStreamFrameInfo: Any]],
       let status = info.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue
     else { return }
-    if latest != nil { skipped += 1 }
+    if latest != nil {
+      skipped += 1
+      switch flight.blocked {
+      case .local: localBlocks += 1
+      case .remote: remoteBlocks += 1
+      case .bytes: byteBlocks += 1
+      case nil: break
+      }
+    }
+    let time = ProcessInfo.processInfo.systemUptime
+    gap = latestAt > 0 ? time - latestAt : nil
+    latestAt = time
     latest = sampleBuffer
     pump()
   }
@@ -97,7 +116,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       }
     }
   }
-  var measured: ((Double, Int) -> Void)?
+  var measured: ((Measurement) -> Void)?
   func ack(_ n: UInt64) {
     queue.async {
       self.flight.ack(n)
@@ -124,14 +143,27 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     do {
       let start = ProcessInfo.processInfo.systemUptime
       let dropped = skipped
+      let local = localBlocks
+      let remote = remoteBlocks
+      let bytes = byteBlocks
+      let gap = self.gap
+      let wait = start - latestAt
+      let outstanding = flight.count
       skipped = 0
+      localBlocks = 0
+      remoteBlocks = 0
+      byteBlocks = 0
       try encoder.encode(image, stream: id, number: number, time: sample.presentationTimeStamp) {
         [weak self] frame in
-        let duration = ProcessInfo.processInfo.systemUptime - start
+        let completed = ProcessInfo.processInfo.systemUptime
         self?.queue.async { [weak self] in
           guard let self, self.active else { return }
           if let frame { self.flight.encoded(number, bytes: frame.bytes.count) }
-          self.measured?(duration, dropped)
+          self.measured?(
+            Measurement(
+              number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
+              outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
+              encode: completed - start, completed: completed))
           self.output(frame)
         }
       }

@@ -42,6 +42,7 @@ public struct Display: Codable, Identifiable, Equatable {
   public var diagnostics: Bool?
   public var lowLatency: Bool?
   public var wideColor: Bool?
+  public var sequence: Int?
   public var supportsHighRefresh: Bool { window == nil && (refreshHz ?? 0) >= 119 }
   public var canReveal: Bool?
   public var canRefit: Bool?
@@ -77,10 +78,11 @@ public struct Context: Codable, Equatable {
 public enum Message: Codable {
   case hello(
     version: Int, host: String, client: UUID, replacement: Data?, split: Bool? = nil,
-    wideColor: Bool? = nil)
+    wideColor: Bool? = nil, detailed: Bool? = nil)
   case mediaOffer(UUID, UInt16, Data)
   case mediaBind(UUID)
   case inputSample(UUID, Double, Input, UInt64)
+  case inputApplied(UUID, UInt64)
   case inputReceipt(UUID, UInt64, UInt64)
   case accepted
   case stream(UUID, Display, [Display], Codec, Int, Int, Bool)

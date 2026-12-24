@@ -16,7 +16,7 @@ Each row describes the native feature work in the preview and the remaining acce
 | 6 · Performance | Adaptive resolution and bitrate, power-saving profile, separate render and decode rates, optional high refresh for eligible displays | Physical latency, energy, sustained 60 fps and experimental 120 fps |
 | 7 · Extras | Per-Mac input preferences, opt-in text and file handoff, native menus, opt-in desktop audio, public AltStore distribution and recovery instructions | File handling, audio sync and interruptions, privacy and accessibility on hardware |
 
-Use matching 0.5.0 apps. The package includes the per-Mac preferences, automatic keyboard, per-tool ink choices, window refit and stream continuity changes. Optional features and their limits are described in the [feature guide](IMPLEMENTATION.md#extended-features-in-03). The [test ledger](TESTING.md) separates the verification stages.
+Use matching 0.5.1 apps. The package includes the per-Mac preferences, automatic keyboard, per-tool ink choices, window refit and stream continuity changes. Optional features and their limits are described in the [feature guide](IMPLEMENTATION.md#extended-features-in-03). The [test ledger](TESTING.md) separates the verification stages.
 
 ## Acceptance priorities
 

@@ -562,7 +562,7 @@ struct Controls: View {
         Text("Performance")
       } footer: {
         Text(
-          "Records timing, frame counts and thermal state. Sharing sends live samples only to this paired Mac. No screen content, typing or touch locations are recorded."
+          "Records input response times, video and GPU timing, queue counts, connection type, quality mode and thermal state. Sharing sends live samples only to this paired Mac. No screen content, typing or touch locations are recorded."
         )
       }
       Section("Macs") {

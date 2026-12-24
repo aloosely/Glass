@@ -108,6 +108,9 @@ final class Host: ObservableObject {
   private let input = InputRouter()
   private let log = SessionLog()
   private var run = UUID()
+  private var timing = StageRecorder()
+  private var detailed = false
+  private var streamSequence = 0
   private var encodeTime = Timings(), ackTime = Timings(), axTime = Timings()
   private var modern = false, negotiating = false, wideColor = false
   private var mediaDelay = 0.0, mediaUpdated = 0.0
@@ -317,6 +320,8 @@ final class Host: ObservableObject {
   }
   private func attach(_ c: NWConnection) {
     let link = Link(c)
+    timing = StageRecorder()
+    link.timing = timing
     self.link = link
     self.lastEcho = self.now
     link.closed = { [weak self, weak link] in
@@ -336,6 +341,7 @@ final class Host: ObservableObject {
   private func receive(_ msg: Message) {
     // Frame receipts have no authority to inject input. Keep the session
     // check on heartbeat and every control action, off the per-frame path.
+    let arrival = now
     let receipt: Bool
     switch msg {
     case .ack, .performance: receipt = sharing
@@ -346,7 +352,8 @@ final class Host: ObservableObject {
       return
     }
     if !sharing {
-      guard case .hello(1, let host, let client, let key, let split, let p3) = msg, host == hostID
+      guard case .hello(1, let host, let client, let key, let split, let p3, let trace) = msg,
+        host == hostID
       else {
         link?.close()
         return
@@ -386,6 +393,8 @@ final class Host: ObservableObject {
       profile = .automatic
       quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
       modern = split != nil
+      detailed = modern && trace == true
+      streamSequence = 0
       wideColor = modern && p3 == true
       if split == true, bridge == nil, let link {
         negotiating = true
@@ -407,6 +416,7 @@ final class Host: ObservableObject {
       // Changing the stream identity tears down the active file exchange.
       // Finish or discard the file before sampling for another quality tier.
       let delay = (now - t) * 1000
+      timing.record(.heartbeat, delay / 1000)
       if gate.presented && exchange.phase == .idle {
         let previous = rate
         if quality.sample(milliseconds: delay, mediaMS: now - mediaUpdated < 0.65 ? mediaDelay : 0)
@@ -418,6 +428,15 @@ final class Host: ObservableObject {
       }
       if now - lastReport >= 1 {
         var entry = SessionLog.Entry(run: run)
+        var detail = timing.drain()
+        detail.intervalMS = Int((now - lastReport) * 1000)
+        detail.stream = streamSequence
+        detail.profile = profile
+        detail.fps = profile.frameRate
+        detail.wideColor = wideColor
+        detail.thermal = ProcessInfo.processInfo.thermalState.rawValue
+        detail.path = bridge == nil ? link?.diagnosticPath : .usb
+        entry.detail = detail
         entry.roundTripMS = Int(delay.rounded())
         entry.encodeP95 = encodeTime.p95()
         entry.ackP95 = ackTime.p95()
@@ -452,6 +471,7 @@ final class Host: ObservableObject {
         mediaDelay = time - mediaUpdated > 0.65 ? ms : 0.8 * mediaDelay + 0.2 * ms
         mediaUpdated = time
       }
+      timing.record(.videoAck, time - start)
       ackTime.add(seconds: time - start)
       for k in sentAt.keys where k <= n { sentAt[k] = nil }
       gate.confirm(id)
@@ -556,6 +576,7 @@ final class Host: ObservableObject {
         }, reply: respond)
     case .input(let id, let t, let event), .inputSample(let id, let t, let event, _):
       let began = now
+      timing.record(.inputGuard, began - arrival)
       guard canControl, gate.allows(id, stamp: t, now: now), let screen = current,
         screen.bounds == CGDisplayBounds(selected)
       else {
@@ -572,11 +593,18 @@ final class Host: ObservableObject {
       default: break
       }
       input.apply(event, screen: screen.bounds)
-      inputTime.add(seconds: now - began)
+      let applied = now
+      timing.record(.inputWork, applied - began)
+      inputTime.add(seconds: applied - began)
       if modern, case .inputSample(_, _, _, let token) = msg {
+        if detailed { link?.send(.inputApplied(id, token)) }
+        let requested = now
         capture?.fence { [weak self] next in
+          let fenced = ProcessInfo.processInfo.systemUptime
           DispatchQueue.main.async {
             guard let self, self.gate.id == id else { return }
+            self.timing.record(.captureFence, fenced - requested)
+            self.timing.record(.fenceToMain, self.now - fenced)
             self.link?.send(.inputReceipt(id, token, next))
           }
         }
@@ -863,13 +891,26 @@ final class Host: ObservableObject {
             }
           }
         }
-        capture.measured = { [weak self] time, count in
+        capture.measured = { [weak self] m in
           DispatchQueue.main.async {
             guard let self, self.gate.id == id else { return }
-            self.encodeTime.add(seconds: time)
-            self.replaced += count
+            let trace = self.timing
+            trace.record(.encodeToMain, self.now - m.completed)
+            if let gap = m.gap { trace.record(.captureGap, gap) }
+            trace.record(.captureWait, m.wait)
+            trace.record(.encode, m.encode)
+            trace.detail.lastFrame = m.number
+            trace.detail.maxOutstanding = max(trace.detail.maxOutstanding, m.outstanding)
+            trace.detail.maxBytes = max(trace.detail.maxBytes, m.pendingBytes)
+            trace.detail.localBlocked += m.local
+            trace.detail.remoteBlocked += m.remote
+            trace.detail.bytesBlocked += m.bytes
+            self.encodeTime.add(seconds: m.encode)
+            self.replaced += m.skipped
           }
         }
+        streamSequence += 1
+        announced.sequence = streamSequence
         log.note(.stream, run: run)
         self.capture = capture
         link?.send(.stream(id, announced, screens, codec, w, h, canControl))

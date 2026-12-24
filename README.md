@@ -14,7 +14,7 @@ https://raw.githubusercontent.com/aloosely/Glass/main/source.json
 
 Add **Glass**, then select the app to install. The public feed works without a GitHub login or a local source launcher. Keep AltServer available for signing and refresh. Use iPadOS 26 or later and [set up the matching Mac host](INSTALL.md#mac-host-and-pairing) on macOS 26 or later.
 
-Use matching 0.5.0 apps for separate input and media connections, revised pacing, single-message taps, Display P3 on compatible iPads and the Sharp text preset. Session settings open in a side panel. Tap the sliders button, then tap **Done** or the dimmed area to close. The version is also visible under **•••** on the Mac chooser.
+Use matching 0.5.1 apps for separate input and media connections, revised pacing, single-message taps, Display P3 on compatible iPads and the Sharp text preset. Session settings open in a side panel. Tap the sliders button, then tap **Done** or the dimmed area to close. The version is also visible under **•••** on the Mac chooser.
 
 ## Design prototype
 
@@ -24,7 +24,7 @@ Open **index.html** in a browser to explore the offline prototype. No server, ac
 
 See the [updated scope and roadmap](SCOPE.md) for release priorities and hardware checks. Glass is a native Mac menu bar host and a full-screen iPad app. The HTML prototype is a separate design reference.
 
-**Development status** — On an earlier build, live view-only H.264 mirroring passed twice from the M4 MacBook Air to the 11-inch iPad simulator. The repeat showed at least 610 presentations at 2420 × 1566 with 609 changes between sampled frames. The 0.5.0 preview passed 60 core tests, including delayed replies and fallback to a single connection. The new iPad interactions and perceived quality need hardware testing. See [TESTING.md](TESTING.md).
+**Development status** — On an earlier build, live view-only H.264 mirroring passed twice from the M4 MacBook Air to the 11-inch iPad simulator. The repeat showed at least 610 presentations at 2420 × 1566 with 609 changes between sampled frames. The 0.5.1 preview passed 63 core tests, including delayed replies and fallback to a single connection. The new iPad interactions and perceived quality need hardware testing. See [TESTING.md](TESTING.md).
 
 Use Xcode 27 with the macOS and iOS SDKs. The deployment targets are macOS 26 and iPadOS 26. The checked-in project requires no generator at build time. To regenerate it after changing the source file list, use XcodeGen 2.46 and `Scripts/glass generate`. The Swift package has no external dependencies.
 

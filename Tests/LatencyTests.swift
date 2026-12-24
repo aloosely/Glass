@@ -97,7 +97,7 @@ final class LatencyTests: XCTestCase {
         peer = channel
         channel.received = { packet in
           switch packet {
-          case .message(.hello(_, _, _, _, true, _)):
+          case .message(.hello(_, _, _, _, true, _, _)):
             channel.offerMedia(timeout: join ? 4 : 0.3) {
               XCTAssertEqual(channel.split, join)
               channel.send(.stream(id, display, [display], .hevc, 480, 320, true))
@@ -145,5 +145,70 @@ final class LatencyTests: XCTestCase {
       peer?.close()
       server.cancel()
     }
+  }
+}
+
+extension LatencyTests {
+  func testDiagnosticsBoundedPreciseAndReset() throws {
+    let recorder = StageRecorder()
+    recorder.record(.inputWork, .nan)
+    recorder.record(.inputWork, -1)
+    for i in 1...514 { recorder.record(.inputWork, Double(i) / 1_000_000) }
+    let detail = recorder.drain()
+    XCTAssertEqual(detail.samplesCapped, 2)
+    let row = try XCTUnwrap(detail.stages.first)
+    XCTAssertEqual(row.stage, .inputWork)
+    XCTAssertEqual([row.n, row.medianUS, row.p95US, row.maxUS], [512, 256, 487, 512])
+    XCTAssertEqual(recorder.drain().stages, [])
+    for stage in Stage.allCases { recorder.record(stage, 0.012345) }
+    var sample = PerformanceSample()
+    sample.detail = recorder.drain()
+    let encoded = try Packet.message(.performance(UUID(), sample)).encoded()
+    XCTAssertLessThan(encoded.count, 8192)
+    guard case .message(.performance(_, let copy)) = try Packet.decode(encoded.dropFirst(4))
+    else { return XCTFail() }
+    XCTAssertEqual(copy, sample)
+  }
+
+  func testAppliedFenceAndFrameMeasurementsAreIndependent() throws {
+    let recorder = StageRecorder()
+    var p = InteractionProbe(diagnostics: recorder)
+    let token = try XCTUnwrap(p.begin(now: 1))
+    p.didApply(token + 1, now: 1.001)
+    p.didApply(token, now: 1.009)
+    p.didApply(token, now: 1.011)
+    p.receipt(token, fence: 11, now: 1.080)
+    p.visible(10, now: 1.12)
+    p.visible(11, now: 1.16)
+    let b = try XCTUnwrap(p.begin(now: 1.3))
+    p.receipt(b, fence: 12, now: 1.4)
+    p.expire(now: 2.5)
+    XCTAssertNotNil(p.begin(now: 3))
+    p.expire(now: 4.1)
+    let detail = recorder.drain()
+    XCTAssertEqual(detail.probes, 3)
+    XCTAssertEqual(detail.noFrame, 1)
+    XCTAssertEqual(detail.noReceipt, 1)
+    XCTAssertEqual(detail.stages.filter { $0.stage == .appliedRTT }.map(\.maxUS), [9000])
+    XCTAssertEqual(detail.stages.first { $0.stage == .fenceRTT }?.maxUS, 100000)
+    XCTAssertEqual(detail.stages.first { $0.stage == .nextFrame }?.maxUS, 160000)
+  }
+
+  func testPressureReasons() throws {
+    var window = FlightWindow(fps: 30, rate: 18_000_000)
+    _ = window.submit()
+    _ = window.submit()
+    XCTAssertEqual(window.blocked, .local)
+    window.sent(1)
+    window.encoded(1, bytes: 500000)
+    XCTAssertEqual(window.blocked, .bytes)
+    window.ack(2)
+    for _ in 1...5 {
+      let n = try XCTUnwrap(window.submit())
+      window.sent(n)
+    }
+    XCTAssertEqual(window.blocked, .remote)
+    window.ack(7)
+    XCTAssertNil(window.blocked)
   }
 }

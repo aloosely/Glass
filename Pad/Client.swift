@@ -39,6 +39,8 @@ final class Client: ObservableObject {
   private var run = UUID()
   private var sample = PerformanceSample()
   private var decodeTime = Timings(), drawTime = Timings(), readyTime = Timings()
+  private(set) var timing = StageRecorder()
+  private var lastReceipt: Double?, lastVisible: Double?
   private var probe = InteractionProbe()
   private var visibleTime = Timings()
   private var receivedAt = [UInt64: Double]()
@@ -69,7 +71,18 @@ final class Client: ObservableObject {
     sample.readyP95 = readyTime.p95()
     sample.split = link?.split
     sample.visibleP95 = visibleTime.sampledP95()
+    probe.expire(now: time)
     probe.report(to: &sample)
+    var detail = timing.drain()
+    detail.intervalMS = sample.elapsedMS
+    detail.stream = display?.sequence
+    detail.profile = display?.profile
+    detail.fps = display?.profile?.frameRate
+    detail.wideColor = display?.wideColor
+    detail.path = usb ? .usb : link?.diagnosticPath
+    detail.panelOpen = menu
+    detail.lastFrame = lastFrame
+    sample.detail = detail
     sample.thermal = ProcessInfo.processInfo.thermalState.rawValue
     var entry = SessionLog.Entry(run: run)
     entry.ipad = sample
@@ -330,6 +343,8 @@ final class Client: ObservableObject {
     route.apply(to: params)
     let l = GlassCore.Link(connection ?? NWConnection(to: mac.endpoint, using: params))
     link = l
+    timing = StageRecorder()
+    l.timing = timing
     l.ready = { [weak self, weak l] in
       guard let self, self.link === l else { return }
       #if targetEnvironment(simulator)
@@ -342,7 +357,7 @@ final class Client: ObservableObject {
       l?.send(
         .hello(
           version: 1, host: mac.id, client: self.identity, replacement: replacement,
-          split: !self.usb, wideColor: wideColor))
+          split: !self.usb, wideColor: wideColor, detailed: true))
     }
     l.received = { [weak self, weak l] packet in
       guard let self, self.link === l else { return }
@@ -404,6 +419,9 @@ final class Client: ObservableObject {
     case .message(.mediaOffer(let ticket, let port, let key)):
       guard !usb, stream == nil else { return }
       link?.joinMedia(ticket, port: port, key: key, route: route)
+    case .message(.inputApplied(let id, let token)):
+      guard id == stream else { return }
+      probe.didApply(token, now: now)
     case .message(.inputReceipt(let id, let token, let next)):
       guard id == stream else { return }
       probe.receipt(token, fence: next, now: now)
@@ -518,6 +536,8 @@ final class Client: ObservableObject {
       receivedBytes += frame.bytes.count
       lastFrame = frame.number
       let receipt = now
+      if let lastReceipt { timing.record(.receiveGap, receipt - lastReceipt) }
+      lastReceipt = receipt
       sample.received += 1
       if arrived.count > 16 { arrived.removeAll(keepingCapacity: true) }
       arrived[frame.number] = receipt
@@ -536,6 +556,9 @@ final class Client: ObservableObject {
                 self.refreshVideo()
                 return
               }
+              self.timing.record(.decodeWait, start - receipt)
+              self.timing.record(.decode, done - start)
+              self.timing.record(.decodeToMain, self.now - done)
               self.decodeTime.add(seconds: done - start)
               self.readyTime.add(seconds: self.now - receipt)
               self.count += 1
@@ -578,6 +601,10 @@ final class Client: ObservableObject {
   func didPresent(_ id: UUID, _ n: UInt64, lag: Double) {
     guard stream == id, let start = receivedAt.removeValue(forKey: n) else { return }
     let time = now - lag
+    if let lastVisible { timing.record(.visibleGap, time - lastVisible) }
+    lastVisible = time
+    timing.detail.presented += 1
+    timing.record(.receiveToVisible, time - start)
     visibleTime.add(seconds: time - start)
     probe.visible(n, now: time)
   }
@@ -772,7 +799,10 @@ final class Client: ObservableObject {
     arrived.removeAll()
     receivedAt.removeAll()
     visibleTime = Timings()
-    probe = InteractionProbe()
+    lastReceipt = nil
+    lastVisible = nil
+    _ = timing.drain()
+    probe = InteractionProbe(diagnostics: timing)
     audio.stop()
     exchange.detach()
     resetInput?()

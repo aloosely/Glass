@@ -3,11 +3,15 @@
 import argparse
 import json
 import math
+from datetime import datetime
+from statistics import median
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("file", type=Path, nargs="?", help="Optional iPad export (.jsonl)")
 parser.add_argument("--back", type=int, default=0, help="0 for latest, 1 for previous")
+parser.add_argument("--timeline", action="store_true", help="Show individual host and tablet intervals")
+parser.add_argument("--compare-back", type=int, metavar="N", help="Compare to N sessions before latest")
 args = parser.parse_args()
 default = Path.home() / "Library/Application Support/Glass/Diagnostics"
 files = [args.file] if args.file else [default / n for n in ("previous.jsonl", "sessions.jsonl")]
@@ -37,7 +41,7 @@ def metrics(source, labels):
         values = sorted(r[key] for r in source if type(r.get(key)) is int)
         if values:
             count = len(values)
-            print(f"{label:26} {values[(count-1)//2]:6} {values[math.ceil(count*.95)-1]:6} {values[-1]:6}")
+            print(f"{label:26} {median(values):6g} {values[math.ceil(count*.95)-1]:6} {values[-1]:6}")
 print("Milliseconds               median    p95    max")
 metrics(host, [("roundTripMS","Heartbeat RTT"), ("encodeP95","Encoder p95"),
                ("ackP95","Send to decode ACK p95"), ("hostStallMS","Mac timer lateness"),
@@ -45,7 +49,7 @@ metrics(host, [("roundTripMS","Heartbeat RTT"), ("encodeP95","Encoder p95"),
                ("inputWorkP95","Mac input work p95")])
 metrics(ipad, [("startMS","Stream to first draw"), ("decodeP95","Decoder p95"),
                ("readyP95","Receive to ready p95"), ("drawP95","Receive to draw p95"),
-               ("visibleP95","Receive to visible p95"), ("receiptP95","Input receipt RTT p95"),
+               ("visibleP95","Receive to visible p95"), ("receiptP95","Input fence RTT p95"),
                ("nextFrameP95","Input to next frame p95"),
                ("mainStallMS","iPad timer lateness"), ("tickGapMS","Heartbeat spacing")])
 if any("split" in r for r in host + ipad):
@@ -60,3 +64,150 @@ if ipad:
     print("Frame totals include idle periods. Draw completion excludes display scan-out.")
 elif host:
     print("No iPad metrics received. Check Send diagnostics to Mac in session settings.")
+
+
+def detail(row):
+    return row["detail"] if isinstance(row.get("detail"), dict) else {}
+
+
+def numeric(row, key, fallback=None):
+    return row[key] if type(row.get(key)) is int else fallback
+
+
+def stages(row):
+    items = detail(row).get("stages", [])
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("stage")
+        if (isinstance(name, str) and name.isascii() and name.isalpha() and len(name) < 32
+                and all(numeric(item, k) is not None for k in ("n", "medianUS", "p95US", "maxUS"))):
+            yield name, item
+
+
+def stage_ms(row, name):
+    for key, item in stages(row):
+        if key == name:
+            return round(item["p95US"] / 1000, 2)
+
+
+def mid(values):
+    values = [x for x in values if x is not None]
+    return round(median(values), 2) if values else "-"
+
+
+def stamp(row):
+    if numeric(row, "epochMS") is not None:
+        return row["epochMS"] / 1000
+    try:
+        return datetime.fromisoformat(row["time"].replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError, KeyError, OverflowError):
+        return None
+
+
+def length(records):
+    values = [stamp(r) for r in records if stamp(r) is not None]
+    return max(values) - min(values) if values else 0
+
+
+def summary(records):
+    h = [r for r in records if numeric(r, "roundTripMS") is not None]
+    p = [r["ipad"] for r in records if isinstance(r.get("ipad"), dict)]
+    duration = length(records)
+    replaced = sum(numeric(r, "replaced", 0) for r in h)
+    return {
+        "Logged span (s)": round(duration, 2),
+        "Replaced captures/s": round(replaced/duration, 2) if duration and h else "-",
+        "Heartbeat RTT (ms)": mid(numeric(r, "roundTripMS") for r in h),
+        "ACK p95 (ms)": mid(numeric(r, "ackP95") for r in h),
+        "Decode p95 (ms)": mid(numeric(r, "decodeP95") for r in p),
+        "Draw p95 (ms)": mid(numeric(r, "drawP95") for r in p),
+        "Visible p95 (ms)": mid(numeric(r, "visibleP95") for r in p),
+        "Applied RTT p95 (ms)": mid(stage_ms(r, "appliedRTT") for r in p),
+        "Fence RTT p95 (ms)": mid(numeric(r, "receiptP95") for r in p),
+    }
+
+
+if args.compare_back is not None:
+    if not 0 <= args.compare_back < len(sessions):
+        raise SystemExit("No matching comparison session")
+    before = summary(list(sessions.values())[-1-args.compare_back])
+    current = summary(rows)
+    print("\nInterval medians             Before    Selected")
+    for k in before:
+        print(f"{k:27} {before[k]:>7} {current[k]:>11}")
+    print("Durations and replacement rates use the available log span. Workloads may differ.")
+
+if any("receiptP95" in r or "nextFrameP95" in r for r in ipad):
+    print("\nActivity             Windows   Mbps   FPS   Applied   Fence   Next   Visible")
+    for label, heavy in [("Lighter video", False), ("Busy video", True)]:
+        group = [r for r in ipad if numeric(r, "received", 0) >= 10 and "startMS" not in r
+                 and (numeric(r, "kbps", 0) >= 10000) == heavy]
+        if not group:
+            continue
+        span = sum(numeric(r, "elapsedMS", 0) for r in group)
+        fps = round(sum(numeric(r, "rendered", 0) for r in group)*1000/span, 1) if span else "-"
+        mbps = mid(numeric(r, "kbps", 0)/1000 for r in group)
+        applied = mid(stage_ms(r, "appliedRTT") for r in group)
+        fence, nxt, visible = (mid(numeric(r, k) for r in group)
+                               for k in ("receiptP95", "nextFrameP95", "visibleP95"))
+        print(f"{label:20} {len(group):7} {mbps:6} {fps:5} {applied:9} {fence:7} {nxt:6} {visible:9}")
+    print("Busy starts at 10 Mbps. Excludes first draws and intervals below 10 received frames.")
+    print("Times are medians of available interval p95s in ms. Next can include unrelated motion.")
+
+for label, source in [("Mac", host), ("iPad", ipad)]:
+    detailed = [r for r in source if detail(r)]
+    if not detailed:
+        continue
+    print(f"\n{label} · durations in ms, medians of interval summaries and worst recorded sample")
+    segments = {}
+    groups = {}
+    for row in detailed:
+        d = detail(row)
+        def allowed(field, values):
+            return d.get(field) if d.get(field) in values else "?"
+        config = (numeric(d, "stream", "-"), numeric(d, "build", "-"),
+                  allowed("profile", ("Adaptive","Balanced","Sharp text","Save power","Up to 120 fps")),
+                  allowed("path", ("wifi","ethernet","local","usb")),
+                  "P3" if d.get("wideColor") is True else "sRGB" if d.get("wideColor") is False else "?",
+                  numeric(d, "fps", "-"))
+        segments[config] = segments.get(config, 0) + 1
+        for k, item in stages(row):
+            groups.setdefault(k, []).append(item)
+    for (seq, build, prof, path, color, hz), n in segments.items():
+        print(f"Stream {seq} · build {build} · {prof} · {path} · {color} · {hz} Hz target · {n} intervals")
+    print("Stage                       Samples    Median       P95       Max")
+    for k, items in groups.items():
+        n = sum(i["n"] for i in items)
+        a, b = (median(i[field] for i in items)/1000 for field in ("medianUS", "p95US"))
+        peak = max(i["maxUS"] for i in items)/1000
+        print(f"{k:27} {n:7} {a:9.3f} {b:9.3f} {peak:9.3f}")
+    for fn, keys in [(max, ("maxOutstanding", "maxBytes", "maxPending")),
+                     (sum, ("localBlocked","remoteBlocked","bytesBlocked","presented","gpuBusy",
+                            "drawableMiss","gpuErrors","probes","noReceipt","noFrame","samplesCapped"))]:
+        counts = [(k, fn(numeric(detail(r), k, 0) for r in detailed)) for k in keys]
+        print("  ".join(f"{k}={v}" for k, v in counts if v))
+
+if args.timeline:
+    print("\nSeconds since first log entry. Rows use Mac receipt time for relayed iPad reports.")
+    print("  Time Mac       RTT     ACK   write   fence    repl  target Mbps")
+    print("  Time iPad     Mbps  frames   ready visible applied   fence    next   stall   panel")
+    origin = stamp(rows[0])
+    for r in rows:
+        end = stamp(r)
+        t = round(end-origin, 2) if origin is not None and end is not None else "-"
+        if "roundTripMS" in r:
+            values = [numeric(r, key) for key in ("roundTripMS", "ackP95", "writeP95")]
+            values += [stage_ms(r, "captureFence"), numeric(r, "replaced"), numeric(r, "targetKbps", 0)/1000]
+            label = "Mac"
+        elif isinstance(r.get("ipad"), dict):
+            p = r["ipad"]
+            values = [round(numeric(p, "kbps", 0)/1000, 2), numeric(p, "rendered"), numeric(p, "readyP95"),
+                      numeric(p, "visibleP95"), stage_ms(p, "appliedRTT"), numeric(p, "receiptP95"),
+                      numeric(p, "nextFrameP95"), numeric(p, "mainStallMS"), detail(p).get("panelOpen")]
+            label = "iPad"
+        else:
+            continue
+        print(f"{t:>6} {label:5}", " ".join(str(x if x is not None else "-").rjust(7) for x in values))

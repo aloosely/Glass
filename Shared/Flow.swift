@@ -103,10 +103,17 @@ public struct FlightWindow {
     self.rate = rate
     limit = min(16, max(4, Int(ceil(Double(fps) * 0.16))))
   }
+  public enum Block { case local, remote, bytes }
+  public var count: Int { outstanding.count }
+  public var bytes: Int { outstanding.values.reduce(0, +) }
+  public var blocked: Block? {
+    if local.count >= 2 { return .local }
+    if count >= limit { return .remote }
+    if bytes >= max(192 * 1024, rate / 8 * 14 / 100) { return .bytes }
+    return nil
+  }
   public mutating func submit() -> UInt64? {
-    guard local.count < 2, outstanding.count < limit,
-      outstanding.values.reduce(0, +) < max(192 * 1024, rate / 8 * 14 / 100)
-    else { return nil }
+    guard blocked == nil else { return nil }
     submitted += 1
     local.insert(submitted)
     outstanding[submitted] = 0

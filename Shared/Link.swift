@@ -70,6 +70,12 @@ public enum Vault {
 // on a private serial queue so the first keyframe can arrive during UI setup.
 // Deliver callbacks in wire order, with bounded read-ahead for slow consumers.
 public final class Link {
+  public var timing: StageRecorder?
+  public var diagnosticPath: DiagnosticPath {
+    if connection.currentPath?.usesInterfaceType(.wiredEthernet) == true { return .ethernet }
+    if connection.currentPath?.usesInterfaceType(.wifi) == true { return .wifi }
+    return .local
+  }
   public var ready: () -> Void = {}
   public var received: (Packet) -> Void = { _ in }
   public var closed: () -> Void = {}
@@ -137,6 +143,9 @@ public final class Link {
       return
     }
     pending += 1
+    if let timing { timing.detail.maxPending = max(timing.detail.maxPending, pending) }
+    let queued = ProcessInfo.processInfo.systemUptime
+    let media = packet.onMediaConnection
     // Framing a large sync frame or file block must not block the UI.
     reader.async { [weak self] in
       guard let self, !self.stopped else { return }
@@ -144,11 +153,18 @@ public final class Link {
         self.stopReading()
         return
       }
+      let sent = ProcessInfo.processInfo.systemUptime
       self.connection.send(
         content: d,
         completion: .contentProcessed { [weak self] error in
+          let processed = ProcessInfo.processInfo.systemUptime
           DispatchQueue.main.async {
             guard let self, !self.finished else { return }
+            self.timing?.record(media ? .mediaDispatch : .controlDispatch, sent - queued)
+            self.timing?.record(media ? .mediaWrite : .controlWrite, processed - sent)
+            self.timing?.record(
+              media ? .mediaCompletion : .controlCompletion,
+              ProcessInfo.processInfo.systemUptime - processed)
             self.pending -= 1
             if error != nil { self.close() } else { completion?() }
           }
@@ -180,8 +196,12 @@ public final class Link {
       } else if let packet = try? Packet.decode(data) {
         self.deliveries += 1
         self.queuedBytes += n
+        let parsed = ProcessInfo.processInfo.systemUptime
         DispatchQueue.main.async { [weak self] in
           guard let self, !self.finished else { return }
+          self.timing?.record(
+            packet.onMediaConnection ? .mediaDelivery : .controlDelivery,
+            ProcessInfo.processInfo.systemUptime - parsed)
           if self.clientPending, case .message(.stream) = packet {
             // The host timed out before binding. It chose one connection.
             self.detachSide()
@@ -251,6 +271,7 @@ extension Link {
         return
       }
       let child = Link(connection)
+      child.timing = self.timing
       self.side = child
       child.received = { [weak self, weak child] packet in
         guard let self, let child, self.side === child else { return }
@@ -298,6 +319,7 @@ extension Link {
     route.apply(to: params)
     params.serviceClass = .interactiveVideo
     let child = Link(NWConnection(host: host, port: port, using: params))
+    child.timing = timing
     side = child
     clientPending = true
     child.ready = { [weak child] in child?.send(.mediaBind(ticket)) }

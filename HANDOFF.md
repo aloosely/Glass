@@ -4,7 +4,7 @@ The public repository is [aloosely/Glass](https://github.com/aloosely/Glass). Us
 
 ## Current checkpoint
 
-The 0.5.0 preview adds separate control and media connections, revised pacing and detail presets, single-message taps and timing through Metal presentation. It includes the direct keyboard, Scribble drafts, revised gestures, a movable settings button, explicit SDR color management, HEVC and per-session timing. After a test, use `Scripts/report` on the Mac before making further tuning decisions. See the [diagnostics guide](IMPLEMENTATION.md#session-diagnostics). Keep logs local. The 53 tests and the Mac video and USB fixtures passed. The UI on hardware still needs testing. The 0.3.0 simulator install previously timed out. Treat the simulator’s installed app as outdated and avoid booting it under load.
+Version 0.5.1 adds timing by stage, a report timeline and comparisons. Run `Scripts/report --compare-back 1 --timeline` to compare the latest two sessions. The 0.5.0 preview introduced separate control and media connections, revised pacing and detail presets, single-message taps and timing through Metal presentation. It includes the direct keyboard, Scribble drafts, revised gestures, a movable settings button, explicit SDR color management, HEVC and per-session timing. After a test, use `Scripts/report` on the Mac before making further tuning decisions. See the [diagnostics guide](IMPLEMENTATION.md#session-diagnostics). Keep logs local. The 53 tests and the Mac video and USB fixtures passed. The UI on hardware still needs testing. The 0.3.0 simulator install previously timed out. Treat the simulator’s installed app as outdated and avoid booting it under load.
 
 ## Resume on this Mac
 
@@ -13,7 +13,7 @@ The 0.5.0 preview adds separate control and media connections, revised pacing an
 3. Run `Scripts/glass check` once for unit tests and Debug builds, followed by `Scripts/loopback-test` and `Scripts/cable-test`. Run `Scripts/package` only for a device release. Use the same team for Mac signing. Rebuild both apps together after wire format changes. Do not distribute credentials or pairing information.
 4. After a Debug build, run `SIM_ID=<dedicated-device-uuid> INSTALL_GLASS=1 Scripts/session-test` with the actual Glass 11 identifier. This runs the isolated panel test and updates the regular app on success. Avoid running the simulator simultaneously with memory-heavy workloads. The physical iPad has been deferred. Do not install there until the owner chooses to.
 5. For a release, inspect the changes, commit only source and project files, check for credentials and personal data, push main, and publish the IPA, source zip and SHA256SUMS from .build/ReleaseKit under a new version tag. Download them again, verify checksums, unzip the kit and run `python3 altstore.py --check` inside it.
-6. Run `Scripts/public-source --update 0.5.0` with the new version after publishing the release. It reads the public IPA from the version tag and checks the published checksum and icon. Commit and push the updated `source.json`, then run `Scripts/public-source --check` to verify anonymous access through the stable feed URL.
+6. Run `Scripts/public-source --update 0.5.1` with the new version after publishing the release. It reads the public IPA from the version tag and checks the published checksum and icon. Commit and push the updated `source.json`, then run `Scripts/public-source --check` to verify anonymous access through the stable feed URL.
 
 ## Acceptance work
 

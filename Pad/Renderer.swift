@@ -144,6 +144,8 @@ struct Desktop: UIViewRepresentable {
     private var latest: CVPixelBuffer?
     private var number: UInt64 = 0
     private var scheduled = false
+    weak var timing: StageRecorder?
+    private var arrived: Double?
     var sharp = false
     var visible: ((UInt64, Double) -> Void)?
     var drawn: ((UInt64) -> Void)?
@@ -167,6 +169,7 @@ struct Desktop: UIViewRepresentable {
     func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
       latest = buffer
       number = n
+      arrived = CACurrentMediaTime()
       // Flush a burst once on the next turn, without waiting for UIKit's
       // next invalidation pass. Keep layout and GPU backpressure on demand.
       guard !scheduled else { return }
@@ -206,31 +209,54 @@ struct Desktop: UIViewRepresentable {
       return UIImage(cgImage: result, scale: contentScaleFactor, orientation: .up)
     }
     func draw(in view: MTKView) {
+      let start = CACurrentMediaTime()
       guard let image = composite(drawableSize) else { return }
       guard slots.wait(timeout: .now()) == .success else {
+        timing?.detail.gpuBusy += 1
         setNeedsDisplay()
         return
       }
+      let wait = CACurrentMediaTime()
       guard let drawable = currentDrawable, let command = commands.makeCommandBuffer() else {
+        timing?.detail.drawableMiss += 1
         slots.signal()
         setNeedsDisplay()
         return
       }
+      if let arrived { timing?.record(.drawWait, start - arrived) }
+      arrived = nil
+      timing?.record(.drawableWait, CACurrentMediaTime() - wait)
       ci.render(
         image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
         colorSpace: space)
       let frame = number
+      let commit = CACurrentMediaTime()
+      timing?.record(.renderCPU, commit - start)
       drawable.addPresentedHandler { [weak self] shown in
         let time = shown.presentedTime
         guard time > 0 else { return }
         DispatchQueue.main.async {
+          self?.timing?.record(.commitToVisible, time - commit)
           self?.visible?(frame, max(0, CACurrentMediaTime() - time))
         }
       }
       command.addCompletedHandler { [weak self, slots] buffer in
         slots.signal()
-        guard buffer.status == .completed else { return }
-        DispatchQueue.main.async { self?.drawn?(frame) }
+        let success = buffer.status == .completed
+        let began = buffer.gpuStartTime
+        let ended = buffer.gpuEndTime
+        DispatchQueue.main.async {
+          guard let self else { return }
+          guard success else {
+            self.timing?.detail.gpuErrors += 1
+            return
+          }
+          if began > 0, ended >= began {
+            self.timing?.record(.gpuWait, began - commit)
+            self.timing?.record(.gpu, ended - began)
+          }
+          self.drawn?(frame)
+        }
       }
       command.present(drawable)
       command.commit()

@@ -125,3 +125,7 @@ The session menu reports decoded access units per second. An idle desktop may de
 - Run `Scripts/report` after disconnect. Compare replaced captures per second of comparable motion, host and iPad stalls, socket writes, input receipts and receive-to-visible timings. Input-to-next-frame is a proxy. It can miss a static screen or count an unrelated change. ACK time includes return traffic and cannot measure display latency by itself.
 
 The 0.5.0 build 6 device package passed the local AltStore source check, including IPA structure, icon and access restrictions. The IPA is unsigned until installed through AltStore.
+
+## 0.5.1 diagnostic update
+
+All 63 Swift tests passed. The new cases cover pressure classification, microsecond precision, capped intervals, diagnostic packet round trips, missing responses and separate applied, fence and next-frame timings. The signed Mac host built, the simulator target passed type-checking, and the four-stream loopback and USB protocol checks passed. The iPad device IPA passed source validation. A synthetic report fixture distinguished an 11 ms first reply, 84 ms capture confirmation and 153 ms next presentation. These are test inputs. Validation on the physical iPad is still pending.
