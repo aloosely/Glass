@@ -1,6 +1,29 @@
 import XCTest
 
 final class GlassUITests: XCTestCase {
+  #if targetEnvironment(simulator)
+    func testRepeatedSessionPanelScrolling() {
+      let app = XCUIApplication()
+      app.launchArguments = ["-GlassSettingsProbe", "-hideSessionShortcut", "NO"]
+      app.launch()
+      let handle = app.buttons["Session settings"]
+      let done = app.buttons["Done"]
+      for _ in 0..<5 {
+        guard handle.waitForExistence(timeout: 10) else { return XCTFail("No settings control") }
+        handle.tap()
+        guard done.waitForExistence(timeout: 4) else { return XCTFail("Panel did not open") }
+        let list = app.descendants(matching: .any)["settingsList"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 3))
+        list.swipeUp()
+        list.swipeDown()
+        XCTAssertEqual(app.sheets.count, 0)
+        XCTAssertEqual(app.state, .runningForeground)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 3))
+      }
+    }
+  #endif
+
   func testDiscoveryAndOptions() {
     let app = XCUIApplication()
     app.launch()

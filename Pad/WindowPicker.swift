@@ -6,7 +6,8 @@ struct WindowPicker: View {
   @State private var query = ""
 
   var body: some View {
-    Group {
+    VStack(spacing: 0) {
+      PanelFilter(label: "App or window title", text: $query)
       if let windows = client.windows {
         let results = windows.filter {
           query.isEmpty || $0.application.localizedCaseInsensitiveContains(query)
@@ -51,14 +52,6 @@ struct WindowPicker: View {
         ProgressView("Looking for windows…")
       }
     }
-    .navigationTitle("Choose a window")
-    .navigationBarTitleDisplayMode(.inline)
-    .searchable(text: $query, prompt: "App or window title")
-    .toolbar {
-      Button("Refresh", systemImage: "arrow.clockwise") { client.loadWindows() }
-        .disabled(client.windows == nil)
-    }
     .onAppear { client.loadWindows() }
-    .onDisappear { client.clearWindows() }
   }
 }

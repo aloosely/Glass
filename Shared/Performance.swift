@@ -43,7 +43,7 @@ public final class SessionLog {
     public var event: Event?
     public init(run: UUID) { self.run = run; time = Date() }
   }
-  public enum Event: String, Codable { case connected, stream, presented, recovery, disconnected }
+  public enum Event: String, Codable { case connected, stream, presented, recovery, disconnected, settingsOpened, settingsClosed }
   public static var directory: URL {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Glass/Diagnostics", isDirectory: true)

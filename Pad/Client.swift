@@ -75,7 +75,7 @@ final class Client: ObservableObject {
     let next =
       "\(usb ? "USB" : (link?.path ?? "")) · \(codec.rawValue) · \(dimensions) · \(fps) fps · "
       + String(format: "%.1f Mbps", Double(sample.kbps) / 1000)
-    if menu && stats != next { stats = next }
+    stats = next
     receivedBytes = 0
     count = 0
     lastReport = time
@@ -112,16 +112,26 @@ final class Client: ObservableObject {
     link?.send(.pressControl(stream, stamp, window.id, point))
   }
   @Published var context = GlassCore.Context()
-  @Published var menu = false {
-    didSet {
-      if !menu {
-        browsingCommands = false
-        clearCommands()
-        clearSessionActions()
-      }
-    }
+  enum PanelPage { case settings, commands, windows, apps }
+  @Published private(set) var panel: PanelPage?
+  var menu: Bool { panel != nil }
+  var browsingCommands: Bool { panel == .commands }
+
+  func showPage(_ next: PanelPage) {
+    guard let previous = panel, previous != next else { return }
+    if previous == .commands { clearCommands() }
+    if previous == .windows { clearWindows() }
+    if previous == .apps { clearSessionActions() }
+    panel = next
   }
-  @Published var browsingCommands = false
+  func closeMenu() {
+    guard menu else { return }
+    panel = nil
+    log.note(.settingsClosed, run: run)
+    clearCommands()
+    clearWindows()
+    clearSessionActions()
+  }
   @Published var commandResult: MenuResponse?
   private var commandRequest: UUID?
   @Published var controls = ControlPreferences() {
@@ -132,7 +142,7 @@ final class Client: ObservableObject {
   var trackpad: Bool { controls.trackpad }
   var invertScroll: Bool { controls.invertScroll }
   @Published var mode: Mode = .fit
-  @Published var stats = ""
+  private(set) var stats = ""
   @Published var stream: UUID?
   // Do not put UIKit, text services or Metal startup on the critical path
   // between receiving the stream description and decoding the first image.
@@ -168,6 +178,23 @@ final class Client: ObservableObject {
   init() {
     identity = UUID(uuidString: UserDefaults.standard.string(forKey: "identity") ?? "") ?? UUID()
     UserDefaults.standard.set(identity.uuidString, forKey: "identity")
+    #if DEBUG && targetEnvironment(simulator)
+      if ProcessInfo.processInfo.arguments.contains("-GlassSettingsProbe") {
+        // UI fixture only. Never connect to or capture a desktop.
+        target = Mac(name: "Test Mac", endpoint: .hostPort(host: "127.0.0.1", port: 1))
+        var source = Display(1, "Test screen", CGRect(x: 0, y: 0, width: 1210, height: 834))
+        source.profile = .automatic
+        source.allowsWindows = true
+        source.diagnostics = true
+        display = source
+        displays = [source]
+        control = true
+        stream = UUID()
+        hasImage = true
+        presented = true
+        return
+      }
+    #endif
     browse()
     let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
       guard let self, self.link != nil else { return }
@@ -445,7 +472,7 @@ final class Client: ObservableObject {
     case .message(.menuReply(let id, let ticket, let response)):
       guard id == stream, commandRequest == ticket, menu, browsingCommands else { return }
       commandRequest = nil
-      if response == .performed { menu = false } else { commandResult = response }
+      if response == .performed { closeMenu() } else { commandResult = response }
     case .message(.tick(let t)):
       sample.tickGapMS = max(sample.tickGapMS, Int((now - heartbeat) * 1000))
       stamp = t
@@ -545,9 +572,10 @@ final class Client: ObservableObject {
     resetInput?()
   }
   func showMenu(commands: Bool = false) {
+    guard presented, stream != nil, !menu, markup == nil else { return }
     release()
-    browsingCommands = commands
-    menu = true
+    panel = commands ? .commands : .settings
+    log.note(.settingsOpened, run: run)
   }
   func clearCommands() {
     if commandRequest != nil { send(.release) }
@@ -605,12 +633,12 @@ final class Client: ObservableObject {
   func activate(_ app: MacAppChoice) {
     guard let stream, canAct, applications?.contains(app) == true else { return }
     link?.send(.activate(stream, stamp, app.id))
-    menu = false
+    closeMenu()
   }
   func shortcut(_ action: MacShortcut, window: UUID) {
     guard let stream, canAct, context.window == window else { return }
     link?.send(.shortcut(stream, stamp, window, action))
-    menu = false
+    closeMenu()
   }
   func transfer(_ text: String?, session: UUID) {
     guard let stream, stream == session, canAct, display?.textSharing == true,
@@ -709,7 +737,7 @@ final class Client: ObservableObject {
     paint = nil
     snapshot = nil
     resetInput = nil
-    menu = false
+    closeMenu()
     clearWindows()
     if !preservingView { markup = nil }
     stream = nil

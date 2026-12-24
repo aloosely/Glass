@@ -14,6 +14,8 @@ https://raw.githubusercontent.com/aloosely/Glass/main/source.json
 
 Add **Glass**, then select the app to install. The public feed works without a GitHub login or a local source launcher. Keep AltServer available for signing and refresh. Use iPadOS 26 or later and [set up the matching Mac host](INSTALL.md#mac-host-and-pairing) on macOS 26 or later.
 
+The 0.4.1 iPad update works with Glass Host 0.4.0. Session settings open in a side panel. Tap the sliders button, then tap **Done** or the dimmed area to close. The version is also visible under **•••** on the Mac chooser.
+
 ## Design prototype
 
 Open **index.html** in a browser to explore the offline prototype. No server, account or connection to a Mac is involved. Sample desktop pictures and app icons come from local macOS resources for this personal mockup.

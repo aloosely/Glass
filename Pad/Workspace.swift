@@ -6,8 +6,8 @@ struct WorkspaceActions: View {
   var body: some View {
     if client.control, client.display?.profile != nil, !client.context.secure {
       Section("Workspace") {
-        NavigationLink {
-          RunningApps(client: client)
+        Button {
+          client.showPage(.apps)
         } label: {
           Label("Switch app", systemImage: "square.grid.2x2")
         }
@@ -48,11 +48,12 @@ struct WorkspaceActions: View {
   }
 }
 
-private struct RunningApps: View {
+struct RunningApps: View {
   @ObservedObject var client: Client
   @State private var search = ""
   var body: some View {
-    Group {
+    VStack(spacing: 0) {
+      PanelFilter(label: "Running apps", text: $search)
       if let items = client.applications {
         let filtered = items.filter {
           search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
@@ -82,11 +83,8 @@ private struct RunningApps: View {
         ProgressView("Finding running apps…")
       }
     }
-    .navigationTitle("Switch app")
-    .searchable(text: $search, prompt: "Running apps")
-    .toolbar { Button("Refresh", systemImage: "arrow.clockwise") { client.loadApps() } }
     .onAppear { client.loadApps() }
-    .onDisappear { client.clearSessionActions() }
+
   }
 }
 

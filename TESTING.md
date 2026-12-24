@@ -91,6 +91,14 @@ The development-signed host, simulator app with its UI test bundle and unsigned 
 * Tests cover finger motion thresholds, scrolling at 60 and 120 Hz, zoom behavior, IME commit decisions, field key packet transport, bitrate changes without resizing, log rotation and metric serialization. The report reader was checked with synthetic current and previous sessions and an incomplete line.
 * For a hardware check, use a disposable document. Tap a text field and type, delete, press Return and dismiss the keyboard. Try Scribble separately. Tap small controls, stop a scroll with a touch, zoom and pan, then open the sliders button. Check the [session report](IMPLEMENTATION.md#session-diagnostics) after disconnect. Changes in measured responsiveness are unconfirmed until a real session is available.
 
+## 0.4.1 settings patch
+
+iPadOS watchdog reports from 0.3.0 and 0.4.0 showed main-thread layout in UIKit. The 0.4.0 stack included a scroll gesture, sheet offset changes, a status-bar update and safe-area computation. That stack identifies what was executing at termination. It does not establish that every freeze has the same cause.
+
+The session panel no longer uses a resizable sheet, navigation controller or system search bar. Only the metrics footer refreshes once per second. The iPad menu is closed on a stream reset. Input into the underlying desktop is disabled while the panel is visible.
+
+The simulator-only test `testRepeatedSessionPanelScrolling` opens, scrolls and closes settings five times without a network connection. The test source was type-checked. Execution and physical confirmation are pending. On the iPad, repeat the scroll test, open and return from the window list and app switcher, rotate with the panel open and check that tapping outside closes the panel without clicking the Mac. Keep the 0.4.0 host running.
+
 ## Performance
 
 The [original M4 probe](Research/README.md#local-encoder-experiment) measured synthetic submission-to-encoder-callback times. At 2420 × 1566 H.264 median was 8.39 ms and p95 was 8.85 ms. HEVC median was 9.01 ms and p95 was 9.40 ms. These exclude capture, input, radio transport, decoding, compositing and scan-out. Reproduction commands and the 1920-pixel comparison remain in the study. No M3 or iPad performance is inferred.

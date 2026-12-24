@@ -32,6 +32,8 @@ struct Root: View {
         if client.hasImage, let stream = client.stream, let display = client.display {
           Desktop(client: client, id: stream, screen: display.bounds)
             .id(stream).ignoresSafeArea()
+            .allowsHitTesting(!client.menu)
+            .accessibilityHidden(client.menu)
             .accessibilityAction(named: "Session controls") { client.showMenu() }
           if client.presented && !client.menu && client.markup == nil {
             FileNotice(exchange: client.exchange) { client.showMenu() }
@@ -51,6 +53,9 @@ struct Root: View {
             .allowsHitTesting(false)
         }
         if let image = client.markup { Markup(image: image) { client.markup = nil } }
+        if let page = client.panel, client.presented {
+          SessionPanel(client: client, page: page)
+        }
       } else {
         Chooser(client: client)
       }
@@ -58,9 +63,6 @@ struct Root: View {
     .statusBarHidden(client.target != nil)
     .persistentSystemOverlays(client.target == nil ? .automatic : .hidden)
     .sheet(item: $client.pairing) { mac in PairView(client: client, mac: mac) }
-    .sheet(isPresented: $client.menu) {
-      Controls(client: client).presentationDetents([.medium, .large])
-    }
     .onChange(of: client.presented) { UIApplication.shared.isIdleTimerDisabled = client.presented }
   }
 }
@@ -113,6 +115,10 @@ struct Chooser: View {
     }
     .overlay(alignment: .topTrailing) {
       Menu {
+        Text(
+          "Glass "
+            + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+              ?? ""))
         Picker("Connection", selection: $client.route) {
           ForEach(Route.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
@@ -267,231 +273,307 @@ struct PairView: View {
     ) {}
   }
 #endif
+// This stays inside the desktop hierarchy. Opening settings must not change
+// the scene's presentation, safe area, or status-bar ownership.
+private struct SessionPanel: View {
+  @ObservedObject var client: Client
+  let page: Client.PanelPage
+
+  private var title: String {
+    switch page {
+    case .settings: return "Session settings"
+    case .apps: return "Switch app"
+    case .windows: return "Choose a window"
+    case .commands:
+      if case .list(let title, _, _) = client.commandResult { return title }
+      return "Mac menus"
+    }
+  }
+
+  var body: some View {
+    ZStack(alignment: .trailing) {
+      Color.black.opacity(0.30).ignoresSafeArea()
+        .contentShape(Rectangle()).onTapGesture { client.closeMenu() }
+        .accessibilityHidden(true)
+      VStack(spacing: 0) {
+        HStack(spacing: 8) {
+          if page != .settings {
+            Button {
+              client.showPage(.settings)
+            } label: {
+              Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }.accessibilityLabel("Back to settings")
+          }
+          Text(verbatim: title).font(.headline).lineLimit(1)
+          Spacer(minLength: 4)
+          if page == .windows || page == .apps {
+            Button {
+              if page == .windows { client.loadWindows() } else { client.loadApps() }
+            } label: {
+              Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Refresh")
+          }
+          Button("Done") { client.closeMenu() }.fontWeight(.semibold).frame(minHeight: 44)
+        }.padding(.horizontal, 20).padding(.vertical, 6)
+        Divider()
+        Group {
+          switch page {
+          case .settings: Controls(client: client)
+          case .commands: CommandsView(client: client)
+          case .windows: WindowPicker(client: client)
+          case .apps: RunningApps(client: client)
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      .frame(maxWidth: 450, maxHeight: 790)
+      .background(Color(uiColor: .systemGroupedBackground))
+      .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+      .shadow(color: .black.opacity(0.2), radius: 16, y: 4)
+      .padding(12)
+      .accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { client.closeMenu() }
+    }
+  }
+}
+
+struct PanelFilter: View {
+  let label: String
+  @Binding var text: String
+  var body: some View {
+    TextField(label, text: $text)
+      .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+      .textInputAutocapitalization(.never).padding(.horizontal).padding(.vertical, 8)
+  }
+}
+
 struct Controls: View {
   @AppStorage("hideSessionShortcut") private var hideShortcut = false
   @ObservedObject var client: Client
   var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          Picker("View", selection: $client.mode) {
-            ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
-          }.pickerStyle(.segmented)
-          if client.control && !client.context.secure, let name = client.context.application {
-            Button("Menus for " + name, systemImage: "menubar.rectangle") {
-              client.browsingCommands = true
-            }
+    Form {
+      Section {
+        Picker("View", selection: $client.mode) {
+          ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+        }.pickerStyle(.segmented)
+        if client.control && !client.context.secure, let name = client.context.application {
+          Button("Menus for " + name, systemImage: "menubar.rectangle") {
+            client.showPage(.commands)
           }
-          if client.control {
-            HStack {
-              Button("Keyboard", systemImage: "keyboard") {
-                client.requestDraft = false
-                client.menu = false
-                client.keyboardRequest += 1
-              }
-              Spacer()
-              Button("Scribble", systemImage: "pencil.and.scribble") {
-                client.requestDraft = true
-                client.menu = false
-                client.keyboardRequest += 1
-              }
-            }.buttonStyle(.borderless).disabled(client.context.secure)
-          }
-          Button("Mark up screen", systemImage: "pencil.tip") {
-            client.markup = client.snapshot?()
-            client.menu = false
-          }
-          if let window = client.display?.window {
-            Label(
-              window.application + (client.pressControls ? " · Buttons only" : " · View only"),
-              systemImage: "macwindow")
-          } else if !client.control {
-            Text("View only. Allow remote control and Accessibility on your Mac.").foregroundStyle(
-              .secondary)
-          }
-        } footer: {
-          Text(client.stats)
         }
-        WorkspaceActions(client: client)
-        if client.display?.fileSharing == true {
-          Section("Exchange files") { TransferPanel(client.exchange) }
+        if client.control {
+          HStack {
+            Button("Keyboard", systemImage: "keyboard") {
+              client.requestDraft = false
+              client.closeMenu()
+              client.keyboardRequest += 1
+            }
+            Spacer()
+            Button("Scribble", systemImage: "pencil.and.scribble") {
+              client.requestDraft = true
+              client.closeMenu()
+              client.keyboardRequest += 1
+            }
+          }.buttonStyle(.borderless).disabled(client.context.secure)
         }
-        if let display = client.display {
-          Section("Display") {
-            if display.allowsWindows == true {
-              NavigationLink {
-                WindowPicker(client: client)
-              } label: {
-                Label("Choose a window", systemImage: "macwindow")
-              }
+        Button("Mark up screen", systemImage: "pencil.tip") {
+          client.markup = client.snapshot?()
+          client.closeMenu()
+        }
+        if let window = client.display?.window {
+          Label(
+            window.application + (client.pressControls ? " · Buttons only" : " · View only"),
+            systemImage: "macwindow")
+        } else if !client.control {
+          Text("View only. Allow remote control and Accessibility on your Mac.").foregroundStyle(
+            .secondary)
+        }
+      } footer: {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          Text(client.stats).font(.caption.monospacedDigit()).lineLimit(2)
+        }
+      }
+      WorkspaceActions(client: client)
+      if client.display?.fileSharing == true {
+        Section("Exchange files") { TransferPanel(client.exchange) }
+      }
+      if let display = client.display {
+        Section("Display") {
+          if display.allowsWindows == true {
+            Button {
+              client.showPage(.windows)
+            } label: {
+              Label("Choose a window", systemImage: "macwindow")
             }
-            if display.audioAvailable == true {
-              Toggle(
-                "Mac audio",
-                isOn: Binding(get: { display.audioActive == true }, set: client.setSound))
-              if client.soundProblem {
-                Text("Check the iPad audio output, then try again.").foregroundStyle(.secondary)
-              }
+          }
+          if display.audioAvailable == true {
+            Toggle(
+              "Mac audio",
+              isOn: Binding(get: { display.audioActive == true }, set: client.setSound))
+            if client.soundProblem {
+              Text("Check the iPad audio output, then try again.").foregroundStyle(.secondary)
             }
-            if let profile = display.profile {
-              Picker(
-                "Stream quality", selection: Binding(get: { profile }, set: { client.profile($0) })
-              ) {
-                ForEach(
-                  StreamProfile.allCases.filter {
-                    $0 != .highRefresh || display.supportsHighRefresh
-                  }, id: \.self
-                ) { Text($0.rawValue).tag($0) }
-              }
+          }
+          if let profile = display.profile {
+            Picker(
+              "Stream quality", selection: Binding(get: { profile }, set: { client.profile($0) })
+            ) {
+              ForEach(
+                StreamProfile.allCases.filter {
+                  $0 != .highRefresh || display.supportsHighRefresh
+                }, id: \.self
+              ) { Text($0.rawValue).tag($0) }
+            }
+            Text(
+              profile == .economy
+                ? "Up to 30 fps and 1440 pixels on the long edge for windows."
+                : (profile == .highRefresh
+                  ? "120 fps target. Check rendered updates during motion."
+                  : "Up to 60 fps. Quality adjusts with the connection.")
+            )
+            .font(.footnote).foregroundStyle(.secondary)
+          }
+          if display.window != nil {
+            if display.windowControls == true {
+              Toggle("Tap visible Mac buttons", isOn: $client.pressControls)
               Text(
-                profile == .economy
-                  ? "Up to 30 fps and 1440 pixels on the long edge for windows."
-                  : (profile == .highRefresh
-                    ? "120 fps target. Check rendered updates during motion."
-                    : "Up to 60 fps. Quality adjusts with the connection.")
+                "Requires an exposed, focused window. Use the desktop for typing, scrolling and dragging."
               )
               .font(.footnote).foregroundStyle(.secondary)
             }
-            if display.window != nil {
-              if display.windowControls == true {
-                Toggle("Tap visible Mac buttons", isOn: $client.pressControls)
-                Text(
-                  "Requires an exposed, focused window. Use the desktop for typing, scrolling and dragging."
-                )
-                .font(.footnote).foregroundStyle(.secondary)
-              }
-              if display.canRefit == true {
-                Button("Refit resized window", systemImage: "arrow.up.left.and.arrow.down.right") {
-                  client.refitWindow()
-                }
-              }
-              if display.canReveal == true {
-                Button("Bring forward on desktop", systemImage: "macwindow.on.rectangle") {
-                  client.reveal()
-                }
-              }
-              Button("Return to desktop", systemImage: "display") {
-                client.select(display.id, client.codec)
-              }
-            } else {
-              Picker(
-                "Screen",
-                selection: Binding(get: { display.id }, set: { client.select($0, client.codec) })
-              ) {
-                ForEach(client.displays) { Text($0.name).tag($0.id) }
-              }
-              Picker(
-                "Codec",
-                selection: Binding(get: { client.codec }, set: { client.select(display.id, $0) })
-              ) {
-                ForEach(Codec.allCases, id: \.self) { Text($0.rawValue) }
+            if display.canRefit == true {
+              Button("Refit resized window", systemImage: "arrow.up.left.and.arrow.down.right") {
+                client.refitWindow()
               }
             }
-          }
-          if client.control {
-            Section {
-              Picker("Finger input", selection: $client.controls.trackpad) {
-                Text("Direct touch").tag(false)
-                Text("Trackpad").tag(true)
-              }.pickerStyle(.segmented)
-              Toggle("Reverse finger scrolling", isOn: $client.controls.invertScroll)
-              if client.trackpad {
-                VStack(alignment: .leading) {
-                  LabeledContent(
-                    "Pointer speed",
-                    value: client.controls.gain.formatted(.percent.precision(.fractionLength(0))))
-                  Slider(
-                    value: Binding(
-                      get: { client.controls.gain }, set: { client.controls.pointerSpeed = $0 }),
-                    in: 0.4...2, step: 0.1
-                  ).accessibilityLabel("Pointer speed")
-                }
+            if display.canReveal == true {
+              Button("Bring forward on desktop", systemImage: "macwindow.on.rectangle") {
+                client.reveal()
               }
-              Picker(
-                "Hold before dragging",
-                selection: Binding(
-                  get: { client.controls.delay }, set: { client.controls.dragDelay = $0 })
-              ) {
-                Text("Short").tag(0.14)
-                Text("Standard").tag(0.23)
-                Text("Long").tag(0.36)
-              }
-            } header: {
-              Text("Touch for this Mac")
-            } footer: {
-              Text(
-                client.trackpad
-                  ? "Slide to move the pointer. Tap to click. Pause then drag to select. Scroll with two fingers. Pinch to zoom."
-                  : "Tap to click, swipe to scroll, pause to drag. Tap with two fingers for a right click. Two fingers scroll in Fit and pan when zoomed. Tap with three fingers to zoom or reset."
-              )
             }
-            Section("Keyboard for this Mac") {
-              Picker("Keyboard", selection: $client.controls.remap) {
-                Text("Standard").tag(0)
-                Text("Swap Option and Command").tag(1)
-                Text("Swap Control and Command").tag(2)
-              }
-              Toggle("Mac keys above the keyboard", isOn: $client.controls.macStrip)
-              Toggle(
-                "Open keyboard on text field taps",
-                isOn: Binding(
-                  get: { client.controls.autoKeyboard ?? true },
-                  set: { client.controls.autoKeyboard = $0 }))
+            Button("Return to desktop", systemImage: "display") {
+              client.select(display.id, client.codec)
             }
-          }
-          PencilSettings()
-          if client.control, display.stylus == true {
-            Section {
-              Toggle(
-                "Send tablet pressure and tilt",
-                isOn: Binding(
-                  get: { client.controls.pencilPressure ?? false },
-                  set: { client.controls.pencilPressure = $0 }))
-            } footer: {
-              Text(
-                "Experimental. Includes Pencil rotation. Mac drawing apps may require a hardware tablet driver."
-              )
+          } else {
+            Picker(
+              "Screen",
+              selection: Binding(get: { display.id }, set: { client.select($0, client.codec) })
+            ) {
+              ForEach(client.displays) { Text($0.name).tag($0.id) }
+            }
+            Picker(
+              "Codec",
+              selection: Binding(get: { client.codec }, set: { client.select(display.id, $0) })
+            ) {
+              ForEach(Codec.allCases, id: \.self) { Text($0.rawValue) }
             }
           }
         }
-        Section {
-          Toggle(
-            "Show settings button",
-            isOn: Binding(get: { !hideShortcut }, set: { hideShortcut = !$0 }))
-        } footer: {
-          Text(
-            "Drag the button to either edge. You can always hold two fingers still to open settings."
-          )
-        }
-        Section {
-          if client.display?.diagnostics == true {
+        if client.control {
+          Section {
+            Picker("Finger input", selection: $client.controls.trackpad) {
+              Text("Direct touch").tag(false)
+              Text("Trackpad").tag(true)
+            }.pickerStyle(.segmented)
+            Toggle("Reverse finger scrolling", isOn: $client.controls.invertScroll)
+            if client.trackpad {
+              VStack(alignment: .leading) {
+                LabeledContent(
+                  "Pointer speed",
+                  value: client.controls.gain.formatted(.percent.precision(.fractionLength(0))))
+                Slider(
+                  value: Binding(
+                    get: { client.controls.gain }, set: { client.controls.pointerSpeed = $0 }),
+                  in: 0.4...2, step: 0.1
+                ).accessibilityLabel("Pointer speed")
+              }
+            }
+            Picker(
+              "Hold before dragging",
+              selection: Binding(
+                get: { client.controls.delay }, set: { client.controls.dragDelay = $0 })
+            ) {
+              Text("Short").tag(0.14)
+              Text("Standard").tag(0.23)
+              Text("Long").tag(0.36)
+            }
+          } header: {
+            Text("Touch for this Mac")
+          } footer: {
+            Text(
+              client.trackpad
+                ? "Slide to move the pointer. Tap to click. Pause then drag to select. Scroll with two fingers. Pinch to zoom."
+                : "Tap to click, swipe to scroll, pause to drag. Tap with two fingers for a right click. Two fingers scroll in Fit and pan when zoomed. Tap with three fingers to zoom or reset."
+            )
+          }
+          Section("Keyboard for this Mac") {
+            Picker("Keyboard", selection: $client.controls.remap) {
+              Text("Standard").tag(0)
+              Text("Swap Option and Command").tag(1)
+              Text("Swap Control and Command").tag(2)
+            }
+            Toggle("Mac keys above the keyboard", isOn: $client.controls.macStrip)
             Toggle(
-              "Send diagnostics to Mac",
+              "Open keyboard on text field taps",
               isOn: Binding(
-                get: { client.controls.sendDiagnostics ?? true },
-                set: { client.controls.sendDiagnostics = $0 }))
+                get: { client.controls.autoKeyboard ?? true },
+                set: { client.controls.autoKeyboard = $0 }))
           }
-          ShareLink(item: client.log.current) {
-            Label("Export diagnostics", systemImage: "square.and.arrow.up")
+        }
+        PencilSettings()
+        if client.control, display.stylus == true {
+          Section {
+            Toggle(
+              "Send tablet pressure and tilt",
+              isOn: Binding(
+                get: { client.controls.pencilPressure ?? false },
+                set: { client.controls.pencilPressure = $0 }))
+          } footer: {
+            Text(
+              "Experimental. Includes Pencil rotation. Mac drawing apps may require a hardware tablet driver."
+            )
           }
-        } header: {
-          Text("Performance")
-        } footer: {
-          Text(
-            "Records timing, frame counts and thermal state. Sharing sends live samples only to this paired Mac. No screen content, typing or touch locations are recorded."
-          )
         }
-        Section("Macs") {
-          ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in
-            Button(mac.name, systemImage: "laptopcomputer") { client.choose(mac) }
-          }
-          Button("Disconnect", role: .destructive) { client.disconnect() }
+      }
+      Section {
+        Toggle(
+          "Show settings button",
+          isOn: Binding(get: { !hideShortcut }, set: { hideShortcut = !$0 }))
+      } footer: {
+        Text(
+          "Drag the button to either edge. You can always hold two fingers still to open settings."
+        )
+      }
+      Section {
+        if client.display?.diagnostics == true {
+          Toggle(
+            "Send diagnostics to Mac",
+            isOn: Binding(
+              get: { client.controls.sendDiagnostics ?? true },
+              set: { client.controls.sendDiagnostics = $0 }))
         }
-      }.navigationTitle("Session settings").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Done") { client.menu = false } }
-        .navigationDestination(isPresented: $client.browsingCommands) {
-          CommandsView(client: client)
+        ShareLink(item: client.log.current) {
+          Label("Export diagnostics", systemImage: "square.and.arrow.up")
         }
-    }
+      } header: {
+        Text("Performance")
+      } footer: {
+        Text(
+          "Records timing, frame counts and thermal state. Sharing sends live samples only to this paired Mac. No screen content, typing or touch locations are recorded."
+        )
+      }
+      Section("Macs") {
+        ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in
+          Button(mac.name, systemImage: "laptopcomputer") { client.choose(mac) }
+        }
+        Button("Disconnect", role: .destructive) { client.disconnect() }
+      }
+      Section {
+        LabeledContent(
+          "Glass for iPad",
+          value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "")
+      }
+    }.pickerStyle(.menu).accessibilityIdentifier("settingsList")
   }
 }
