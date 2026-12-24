@@ -70,7 +70,10 @@ final class Host: ObservableObject {
   @Published var selected = CGMainDisplayID()
   @Published private(set) var space: GlassSpace?
   @Published var experimental120 = false
-  func createSpace(width: UInt32 = 1210, height: UInt32 = 834, hz: UInt32? = nil) {
+  private var matchedSpace = false
+  func createSpace(
+    width: UInt32 = 1210, height: UInt32 = 834, hz: UInt32? = nil, autoRemove: Bool = false
+  ) {
     guard !locked, sessionUnlocked else { return }
     let freq = hz ?? (experimental120 ? 120 : 60)
     if space != nil { removeSpace() }
@@ -79,6 +82,7 @@ final class Host: ObservableObject {
       return
     }
     space = newSpace
+    matchedSpace = autoRemove
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak newSpace] in
       guard let self, let newSpace, self.space === newSpace else { return }
       self.refreshScreens()
@@ -99,12 +103,19 @@ final class Host: ObservableObject {
     }
   }
   func removeSpace() {
-    if selected == space?.screenID {
+    let removedID = space?.screenID
+    matchedSpace = false
+    if let removedID, selected == removedID {
       if sharing { end("Extended display closed") }
       selected = CGMainDisplayID()
     }
     space = nil
     refreshScreens()
+    if removedID != nil {
+      let main = CGDisplayBounds(CGMainDisplayID())
+      CGAssociateMouseAndMouseCursorPosition(1)
+      CGWarpMouseCursorPosition(CGPoint(x: main.midX, y: main.midY))
+    }
   }
   private struct WindowSource {
     let choice: WindowOption
@@ -169,6 +180,8 @@ final class Host: ObservableObject {
   private var locked = false
   private var displaysAsleep = false
   private var cursorTimer: Timer?
+  private var keepAliveTimer: Timer?
+  private var lastVideoSent = 0.0
   private var lastCursorPoint = CGPoint(x: -1, y: -1)
   private var lastCursorStyle: CursorStyle = .arrow
   private var current: Display? { screens.first { $0.id == selected } }
@@ -480,6 +493,7 @@ final class Host: ObservableObject {
         restart()
       }
       startCursorSync()
+      startKeepAlive()
       return
     }
     switch msg {
@@ -767,7 +781,8 @@ final class Host: ObservableObject {
       guard gate.id == stream, gate.presented, GlassSpace.isSupported(),
         (640...2048).contains(width), (480...1600).contains(height)
       else { return }
-      createSpace(width: UInt32(width), height: UInt32(height), hz: hz >= 119 ? 120 : 60)
+      createSpace(
+        width: UInt32(width), height: UInt32(height), hz: hz >= 119 ? 120 : 60, autoRemove: true)
     case .select(let id, let requested):
       guard screens.contains(where: { $0.id == id }) else { return }
       source = nil
@@ -971,6 +986,7 @@ final class Host: ObservableObject {
           }
           DispatchQueue.main.async { [weak self] in
             guard let self, self.gate.id == id else { return }
+            self.lastVideoSent = start
             self.sentAt[n] = start
             self.writing.insert(n)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.038) { [weak self] in
@@ -1046,6 +1062,19 @@ final class Host: ObservableObject {
     capture?.stop()
     capture = nil
   }
+  private func startKeepAlive() {
+    keepAliveTimer?.invalidate()
+    // Keep the iPad's Wi-Fi radio out of Power Save Mode (100-300 ms doze)
+    // when the desktop is static, preventing sawtooth RTT spikes and AP drops.
+    let t = Timer(timeInterval: 0.035, repeats: true) { [weak self] _ in
+      guard let self, self.sharing, self.gate.presented, self.bridge == nil,
+        self.now - self.lastVideoSent >= 0.03, self.lastCursorPoint.x >= 0
+      else { return }
+      self.link?.send(.cursor(self.lastCursorPoint, self.lastCursorStyle))
+    }
+    RunLoop.main.add(t, forMode: .common)
+    keepAliveTimer = t
+  }
   private func startCursorSync() {
     cursorTimer?.invalidate()
     lastCursorPoint = CGPoint(x: -1, y: -1)
@@ -1092,6 +1121,9 @@ final class Host: ObservableObject {
   private func cleanup() {
     cursorTimer?.invalidate()
     cursorTimer = nil
+    keepAliveTimer?.invalidate()
+    keepAliveTimer = nil
+    let shouldRemoveSpace = matchedSpace && space != nil
     if sharing {
       log.note(.disconnected, run: run)
       if !locked && !paused { listener?.service = .init(name: name, type: NetworkPolicy.service) }
@@ -1120,6 +1152,7 @@ final class Host: ObservableObject {
     source = nil
     ticks.removeAll()
     resetStream()
+    if shouldRemoveSpace { removeSpace() }
   }
   private func end(_ reason: String) {
     let old = link
