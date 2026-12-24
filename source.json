@@ -7,18 +7,17 @@
       "developerName": "aloosely",
       "subtitle": "Your Mac on iPad",
       "category": "utilities",
-      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.7.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+      "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.8.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
       "localizedDescription": "Connect to Glass Host on a paired Mac. Mirror a display, choose a window, navigate with touch or a trackpad, and annotate with Apple Pencil. Requires iPadOS 26 or later and the matching Glass Host on macOS 26 or later. Find Mac setup instructions at github.com/aloosely/Glass.",
       "versions": [
         {
-          "version": "0.7.0",
-          "buildVersion": "9",
-          "date": "2026-12-24",
-          "size": 1588808,
+          "version": "0.8.0",
+          "buildVersion": "10",
+          "date": "2026-12-25",
+          "size": 1638460,
           "minOSVersion": "26.0",
-          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.7.0/Glass.ipa",
-          "sha256": "04cb492c8c6602e0df7036d76b948dda50e3672620c40eaff6dc23178e7d48e4",
-          "localizedDescription": "Use Glass Host 0.7.0. Local network discovery first, adaptive frame queues, faster catch-up after pauses, pointer pacing and detailed TCP and video timing."
+          "downloadURL": "https://github.com/aloosely/Glass/releases/download/v0.8.0/Glass.ipa",
+          "sha256": "b7f63703626ac7b3d328b870b2871b9154a1326da49185deb42c495a408c5c2f"
         }
       ],
       "appPermissions": {
@@ -34,6 +33,6 @@
   "tintColor": "#2370D9",
   "news": [],
   "website": "https://github.com/aloosely/Glass",
-  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.7.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
+  "iconURL": "https://raw.githubusercontent.com/aloosely/Glass/v0.8.0/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png",
   "subtitle": "Your Mac on iPad"
 }
