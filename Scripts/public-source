@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Publish metadata only after the matching public Glass IPA and icon are live."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+import altstore
+
+repo = "https://github.com/aloosely/Glass"
+raw = "https://raw.githubusercontent.com/aloosely/Glass"
+source_url = raw + "/main/source.json"
+path = Path(__file__).resolve().parents[1] / "source.json"
+
+
+def fetch(url):
+    # Ignore ~/.curlrc so this tests the same anonymous HTTPS path as an iPad.
+    return subprocess.check_output([
+        "curl", "-q", "--proto", "=https", "--proto-redir", "=https", "-fsSL",
+        "--max-time", "45", "--retry", "2", url
+    ])
+
+
+def manifest(version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit("Expected a Glass release version such as 0.3.0")
+    base = repo + "/releases/download/v" + version
+    icon = raw + "/v" + version + "/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png"
+    if not fetch(icon).startswith(b"\x89PNG\r\n\x1a\n"):
+        raise SystemExit("The public app icon is unavailable")
+    with tempfile.TemporaryDirectory() as work:
+        package = Path(work) / "Glass.ipa"
+        package.write_bytes(fetch(base + "/Glass.ipa"))
+        data = json.loads(altstore.assets(base, package)["/source.json"][1])
+    app = data["apps"][0]
+    build = app["versions"][0]
+    if build["version"] != version:
+        raise SystemExit("IPA version differs from release tag")
+    if build["sha256"] + "  Glass.ipa" not in fetch(base + "/SHA256SUMS").decode().splitlines():
+        raise SystemExit("Published IPA checksum mismatch")
+    data.update(name="Glass", website=repo, iconURL=icon, subtitle="Your Mac on iPad")
+    app.update(iconURL=icon, developerName="aloosely", tintColor=data["tintColor"],
+               localizedDescription="Connect to Glass Host on a paired Mac. Mirror a display, "
+               "choose a window, navigate with touch or a trackpad, and annotate with Apple Pencil. "
+               "Requires iPadOS 26 or later and the matching Glass Host on macOS 26 or later. "
+               "Find Mac setup instructions at github.com/aloosely/Glass.")
+    return data
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--update", metavar="VERSION", help="generate source.json for a published release")
+    mode.add_argument("--check", action="store_true", help="verify the live feed against this checkout")
+    args = parser.parse_args()
+    if args.update:
+        result = manifest(args.update)
+        path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print("Verified release and wrote", path)
+    else:
+        live = json.loads(fetch(source_url))
+        if live != json.loads(path.read_text(encoding="utf-8")):
+            raise SystemExit("Live source differs from source.json. Check main and allow for caching.")
+        version = live["apps"][0]["versions"][0]["version"]
+        if live != manifest(version):
+            raise SystemExit("Source differs from public release metadata")
+        print("Verified anonymous source, icon, IPA, permissions and checksum for Glass", version)

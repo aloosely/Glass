@@ -21,9 +21,9 @@ port = 48273
 networks = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
-def assets(base):
-    binary = ipa.read_bytes()
-    with zipfile.ZipFile(ipa) as archive:
+def assets(base, package=ipa):
+    binary = package.read_bytes()
+    with zipfile.ZipFile(package) as archive:
         prefix = "Payload/Glass.app/"
         info = plistlib.loads(archive.read(prefix + "Info.plist"))
         if (info["DTPlatformName"] != "iphoneos" or info["CFBundleIdentifier"] != "com.brianchen.glass.pad"

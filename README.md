@@ -2,7 +2,17 @@
 
 [Download Glass for iPad](https://github.com/aloosely/Glass/releases/latest) · [Install via AltStore Classic](INSTALL.md) · [Roadmap](SCOPE.md) · [Test results](TESTING.md) · [Resume development](HANDOFF.md)
 
-Glass is an independent iPad remote for two MacBook Airs. The Swift apps live in Host and Pad, with the protocol in Shared. See the private releases for the unsigned iPad app and an on-demand local AltStore feed.
+Glass mirrors a Mac display or window on iPad. Navigate with touch, a keyboard or a trackpad, and mark up a frame with Apple Pencil. The native apps live in Host and Pad, with the protocol in Shared.
+
+## Install with AltStore Classic
+
+On iPad, open **Browse → Sources → +** in AltStore Classic and paste this source URL.
+
+```text
+https://raw.githubusercontent.com/aloosely/Glass/main/source.json
+```
+
+Add **Glass**, then select the app to install. The public feed works without a GitHub login or a local source launcher. Keep AltServer available for signing and refresh. Use iPadOS 26 or later and [set up the matching Mac host](INSTALL.md#mac-host-and-pairing) on macOS 26 or later.
 
 ## Design prototype
 

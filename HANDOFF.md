@@ -1,6 +1,6 @@
 # Resume work on Glass
 
-The private repository is [aloosely/Glass](https://github.com/aloosely/Glass). Use the [latest release](https://github.com/aloosely/Glass/releases/latest) to install without ChatGPT. Read [INSTALL.md](INSTALL.md) first. Releases contain the iPad device IPA and an on-demand local AltStore Classic source. The Mac host builds from the matching tag in Xcode.
+The public repository is [aloosely/Glass](https://github.com/aloosely/Glass). Use the [latest release](https://github.com/aloosely/Glass/releases/latest) to install without ChatGPT. Read [INSTALL.md](INSTALL.md) first. Releases contain the iPad device IPA and an on-demand local AltStore Classic source. The Mac host builds from the matching tag in Xcode.
 
 ## Current checkpoint
 
@@ -12,7 +12,8 @@ The 0.3.0 host is installed on the development Mac. The matching unsigned device
 2. Read [SCOPE.md](SCOPE.md), [IMPLEMENTATION.md](IMPLEMENTATION.md) and [TESTING.md](TESTING.md). The original design prototype in index.html and Research directory stay intact. All native code is in Host, Pad and Shared. No third-party streaming or control code is required.
 3. Run `Scripts/glass check` once for unit tests and Debug builds, followed by `Scripts/loopback-test` and `Scripts/cable-test`. Run `Scripts/package` only for a device release. Use the same team for Mac signing. Rebuild both apps together after wire format changes. Do not distribute credentials or pairing information.
 4. After a Debug build, run `SIM_ID=<dedicated-device-uuid> INSTALL_GLASS=1 Scripts/session-test` with the actual Glass 11 identifier. This runs the isolated panel test and updates the regular app on success. Avoid running the simulator simultaneously with memory-heavy workloads. The physical iPad has been deferred. Do not install there until the owner chooses to.
-5. For a release, inspect the changes, commit only source and project files, verify repo privacy, push main, and publish the IPA, source zip and SHA256SUMS from .build/ReleaseKit under a new version tag. Download them again, verify checksums, unzip the kit and run `python3 altstore.py --check` inside it.
+5. For a release, inspect the changes, commit only source and project files, check for credentials and personal data, push main, and publish the IPA, source zip and SHA256SUMS from .build/ReleaseKit under a new version tag. Download them again, verify checksums, unzip the kit and run `python3 altstore.py --check` inside it.
+6. Run `Scripts/public-source --update 0.3.0` with the new version after publishing the release. It reads the public IPA from the version tag and checks the published checksum and icon. Commit and push the updated `source.json`, then run `Scripts/public-source --check` to verify anonymous access through the stable feed URL.
 
 ## Acceptance work
 
