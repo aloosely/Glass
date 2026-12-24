@@ -129,3 +129,25 @@ The 0.5.0 build 6 device package passed the local AltStore source check, includi
 ## 0.5.1 diagnostic update
 
 All 63 Swift tests passed. The new cases cover pressure classification, microsecond precision, capped intervals, diagnostic packet round trips, missing responses and separate applied, fence and next-frame timings. The signed Mac host built, the simulator target passed type-checking, and the four-stream loopback and USB protocol checks passed. The iPad device IPA passed source validation. A synthetic report fixture distinguished an 11 ms first reply, 84 ms capture confirmation and 153 ms next presentation. These are test inputs. Validation on the physical iPad is still pending.
+
+## 0.6.0 responsiveness preview
+
+The 69 Swift tests passed, including a burst of 5,000 updates behind two occupied GPU slots with a single scheduled follow-up, input ordering, write feedback, age-limited admission, cumulative acknowledgements and compatibility with the Sharp text profile. The Mac host built with signing. The iPad simulator sources passed type-checking. The device IPA passed local source validation. The four-stream Mac loopback and USB service fixture passed.
+
+The Metal probe rendered an in-memory NV12 color chart on the Mac. It checked letterboxing and video-range black, white, red and blue at all four sharpening strengths. This exercises the actual shader and texture handling. The iPad display, thermal behavior and scheduling under a real stream still need a hardware trial.
+
+The synthetic HEVC trial measured submission to callback including the encoded byte copy. After warmup, 1920 × 1242 at 11 Mbps produced a 7.80 ms median and 8.80 ms p95. At 2420 × 1566 and 20 Mbps the median was 11.83 ms and the p95 was 12.09 ms. The content is a generated pattern. The trial excludes desktop capture, network delivery and display.
+
+The same experiment sealed fragments in memory and deliberately withheld one. With a simulated six-frame wait until a fresh sync frame, 114 of 120 frames decoded at each resolution. The six-frame recovery interval was imposed by the test. This demonstrates the need for loss recovery before shipping a datagram path. Glass continues to use the existing encrypted reliable transport. No live datagram endpoint is enabled.
+
+To repeat these checks after a Debug Mac host build, run the following commands from the checkout.
+
+```sh
+d=.build/Xcode/Build/Products/Debug
+xcrun swiftc -swift-version 5 -parse-as-library Pad/VideoPass.swift Scripts/VideoPassProbe.swift -o .build/VideoPassProbe
+.build/VideoPassProbe
+xcrun swiftc -O -swift-version 5 -parse-as-library -I "$d" "$d/GlassCore.o" Research/DeliveryTrial.swift -o .build/DeliveryTrial
+.build/DeliveryTrial
+```
+
+For live validation, select Responsive and compare the same scrolling, typing and window drag with Adaptive and Retina. Compare Wi-Fi with a wired path where available. Review actual presentation intervals, sustained motion, input replies, time to next eligible frame, merged frames, rate cuts, recovery steps and fallback counts. A comparison with Sidecar needs the same workload and a separate external measurement of physical input to display.

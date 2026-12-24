@@ -19,17 +19,19 @@ public enum Route: String, CaseIterable {
 }
 
 public enum StreamProfile: String, CaseIterable, Codable {
+  case responsive = "Responsive"
   case automatic = "Adaptive"
   case text = "Sharp text"
   case balanced = "Balanced"
   case economy = "Save power"
   case highRefresh = "Up to 120 fps"
 
+  public var label: String { self == .text ? "Retina" : rawValue }
   public var frameRate: Int { self == .economy ? 30 : (self == .highRefresh ? 120 : 60) }
   public var minimumLevel: Int {
     switch self {
     case .automatic, .text, .highRefresh: return 0
-    case .balanced: return 1
+    case .balanced, .responsive: return 1
     case .economy: return 2
     }
   }

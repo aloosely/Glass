@@ -115,10 +115,25 @@ final class Host: ObservableObject {
   private var modern = false, negotiating = false, wideColor = false
   private var mediaDelay = 0.0, mediaUpdated = 0.0
   private var inputTime = Timings(), writeTime = Timings()
+  private var writing = Set<UInt64>()
   private var sentAt = [UInt64: Double]()
   private var replaced = 0, worstStall = 0
   private var lastBeat = 0.0, lastReport = 0.0, lastPeerReport = 0.0
-  private var rate: Int { quality.rate * (profile == .highRefresh ? 2 : 1) }
+  private var budget = WriteBudget()
+  private var requestedRate: Int { quality.rate * (profile == .highRefresh ? 2 : 1) }
+  private var rate: Int { budget.target(requestedRate) }
+
+  private func observeWrite(_ duration: Double) {
+    let prior = rate
+    budget.observe(seconds: duration, now: now, requested: requestedRate, fps: profile.frameRate)
+    guard rate != prior else { return }
+    if rate < prior {
+      timing.detail.rateCuts = (timing.detail.rateCuts ?? 0) + 1
+    } else {
+      timing.detail.rateRecoveries = (timing.detail.rateRecoveries ?? 0) + 1
+    }
+    capture?.setRate(rate)
+  }
   private var focusRequest = 0
   private let appMenus = AppMenus()
   private var locked = false
@@ -391,6 +406,7 @@ final class Host: ObservableObject {
       lastPeerReport = 0
       codec = .hevc
       profile = .automatic
+      budget = WriteBudget()
       quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
       modern = split != nil
       detailed = modern && trace == true
@@ -489,6 +505,7 @@ final class Host: ObservableObject {
         return
       }
       profile = next
+      budget = WriteBudget()
       quality = Quality(
         constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30, profile: next)
       restart()
@@ -829,6 +846,7 @@ final class Host: ObservableObject {
         announced.directTyping = canControl
         announced.diagnostics = true
         announced.lowLatency = modern
+        announced.pacing = true
         announced.wideColor = wideColor
         if profile == .highRefresh && (source != nil || !screen.supportsHighRefresh) {
           profile = .automatic
@@ -884,9 +902,19 @@ final class Host: ObservableObject {
             let start = self.now
             let n = frame.number
             self.sentAt[n] = start
+            // Feedback while a write is stuck matters more than waiting
+            // for a delayed decoder ACK or the next heartbeat.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.038) { [weak self] in
+              guard let self, self.gate.id == id, self.writing.contains(n) else { return }
+              self.observeWrite(self.now - start)
+            }
+            self.writing.insert(n)
             self.link?.write(.video(frame)) { [weak self] in
               guard let self, self.gate.id == id else { return }
-              self.writeTime.add(seconds: self.now - start)
+              self.writing.remove(n)
+              let elapsed = self.now - start
+              self.writeTime.add(seconds: elapsed)
+              self.observeWrite(elapsed)
               self.capture?.sent(n)
             }
           }
@@ -905,6 +933,7 @@ final class Host: ObservableObject {
             trace.detail.localBlocked += m.local
             trace.detail.remoteBlocked += m.remote
             trace.detail.bytesBlocked += m.bytes
+            trace.detail.ageBlocked = (trace.detail.ageBlocked ?? 0) + m.age
             self.encodeTime.add(seconds: m.encode)
             self.replaced += m.skipped
           }
@@ -936,6 +965,7 @@ final class Host: ObservableObject {
   private func resetStream() {
     filesReady = false
     mediaUpdated = 0
+    writing.removeAll()
     sentAt.removeAll()
     exchange.detach()
     gate = StreamGuard()

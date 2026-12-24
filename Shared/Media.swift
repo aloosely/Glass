@@ -41,6 +41,10 @@ public final class Encoder {
       kVTCompressionPropertyKey_AverageBitRate: bitrate,
     ]
     try check(VTSessionSetProperties(value, propertyDictionary: properties as CFDictionary))
+    // Hardware support varies. A rejected speed hint must not prevent capture.
+    VTSessionSetProperty(
+      value, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+      value: kCFBooleanTrue)
     try check(VTCompressionSessionPrepareToEncodeFrames(value))
   }
   deinit { VTCompressionSessionInvalidate(session) }

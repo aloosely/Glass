@@ -40,6 +40,7 @@ public struct Display: Codable, Identifiable, Equatable {
   public var stylus: Bool?
   public var directTyping: Bool?
   public var diagnostics: Bool?
+  public var pacing: Bool?
   public var lowLatency: Bool?
   public var wideColor: Bool?
   public var sequence: Int?

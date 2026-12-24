@@ -130,8 +130,8 @@ struct Desktop: UIViewRepresentable {
     }
   }
 #else
-  // The view retains one decoded buffer. Core Image scales and letterboxes it in
-  // a Metal command buffer only when a frame or the local transform changes.
+  // A single latest image survives backpressure. Only explicit updates,
+  // layout changes and GPU completion can schedule another draw.
   final class Renderer: MTKView, MTKViewDelegate {
     private var space = CGColorSpace(name: CGColorSpace.sRGB)!
     func configureColor(wide: Bool) {
@@ -140,16 +140,33 @@ struct Desktop: UIViewRepresentable {
     }
     private let ci: CIContext
     private let commands: MTLCommandQueue
-    private let slots = DispatchSemaphore(value: 2)
+    private var schedule = DrawSchedule()
+    private var videoPass: VideoPass?
+    private var retrying = false
+    private var lastUpdate = 0.0
+    private var settling = false
+    private var restoreScheduled = false
+    var profile: StreamProfile = .automatic
     private var latest: CVPixelBuffer?
     private var number: UInt64 = 0
-    private var scheduled = false
     weak var timing: StageRecorder?
     private var arrived: Double?
-    var sharp = false
+    private var sharpness: Float {
+      switch profile {
+      case .text: return settling ? 0.12 : 0.34
+      case .automatic: return settling ? 0 : 0.18
+      default: return 0
+      }
+    }
     var visible: ((UInt64, Double) -> Void)?
     var drawn: ((UInt64) -> Void)?
-    var mapping: Mapping? { didSet { setNeedsDisplay() } }
+    var mapping: Mapping? {
+      didSet {
+        if mapping?.image != oldValue?.image || mapping?.viewport != oldValue?.viewport {
+          invalidateImage()
+        }
+      }
+    }
     init() {
       let gpu = MTLCreateSystemDefaultDevice()!
       ci = CIContext(
@@ -160,38 +177,84 @@ struct Desktop: UIViewRepresentable {
       framebufferOnly = false
       (layer as? CAMetalLayer)?.colorspace = space
       isPaused = true
-      enableSetNeedsDisplay = true
+      enableSetNeedsDisplay = false
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let pass = VideoPass(device: gpu)
+        DispatchQueue.main.async {
+          self?.videoPass = pass
+          if pass != nil { self?.invalidateImage() }
+        }
+      }
       isUserInteractionEnabled = false
       backgroundColor = .black
       preferredFramesPerSecond = 120
     }
     required init(coder: NSCoder) { fatalError() }
     func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
+      let time = CACurrentMediaTime()
+      if arrived != nil, let timing {
+        timing.detail.framesMerged = (timing.detail.framesMerged ?? 0) + 1
+      }
       latest = buffer
       number = n
-      arrived = CACurrentMediaTime()
-      // Flush a burst once on the next turn, without waiting for UIKit's
-      // next invalidation pass. Keep layout and GPU backpressure on demand.
-      guard !scheduled else { return }
-      scheduled = true
-      DispatchQueue.main.async { [weak self] in
+      arrived = time
+      if time - lastUpdate < 0.075 && (profile == .text || profile == .automatic) {
+        settling = true
+        restoreDetail()
+      }
+      lastUpdate = time
+      invalidateImage()
+    }
+    private func restoreDetail() {
+      guard !restoreScheduled else { return }
+      restoreScheduled = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
         guard let self else { return }
-        self.scheduled = false
-        guard self.window != nil, self.mapping != nil else {
-          self.setNeedsDisplay()
+        self.restoreScheduled = false
+        if CACurrentMediaTime() - self.lastUpdate < 0.15 {
+          self.restoreDetail()
           return
         }
-        self.draw()
+        self.settling = false
+        self.invalidateImage()
       }
     }
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { setNeedsDisplay() }
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      invalidateImage()
+    }
+    private func invalidateImage() {
+      guard window != nil, latest != nil, mapping != nil, !bounds.isEmpty, !retrying else { return }
+      if schedule.inFlight == 2 && !schedule.hasPending { timing?.detail.gpuBusy += 1 }
+      if schedule.invalidate() { enqueueDraw() }
+    }
+    private func enqueueDraw() {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if self.window != nil, self.mapping != nil, !self.bounds.isEmpty {
+          self.draw()
+        } else if let ticket = self.schedule.begin() {
+          _ = self.schedule.finish(ticket)
+        }
+      }
+    }
+    private func retry(_ ticket: UInt64) {
+      _ = schedule.finish(ticket)
+      guard !retrying else { return }
+      retrying = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        self?.retrying = false
+        self?.invalidateImage()
+      }
+    }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { invalidateImage() }
     private func composite(_ size: CGSize) -> CIImage? {
       guard let mapping, let latest, bounds.width > 0, bounds.height > 0 else { return nil }
       let source = CIImage(cvPixelBuffer: latest, options: [.colorSpace: space])
       let src =
-        sharp
+        sharpness > 0
         ? source.clampedToExtent().applyingFilter(
-          "CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.32]
+          "CISharpenLuminance", parameters: [kCIInputSharpnessKey: sharpness]
         ).cropped(to: source.extent) : source
       let r = mapping.image
       let x = size.width / bounds.width
@@ -210,25 +273,39 @@ struct Desktop: UIViewRepresentable {
     }
     func draw(in view: MTKView) {
       let start = CACurrentMediaTime()
-      guard let image = composite(drawableSize) else { return }
-      guard slots.wait(timeout: .now()) == .success else {
-        timing?.detail.gpuBusy += 1
-        setNeedsDisplay()
+      guard let ticket = schedule.begin() else { return }
+      guard let latest, let mapping, !bounds.isEmpty else {
+        _ = schedule.finish(ticket)
         return
       }
       let wait = CACurrentMediaTime()
       guard let drawable = currentDrawable, let command = commands.makeCommandBuffer() else {
         timing?.detail.drawableMiss += 1
-        slots.signal()
-        setNeedsDisplay()
+        retry(ticket)
         return
       }
       if let arrived { timing?.record(.drawWait, start - arrived) }
       arrived = nil
       timing?.record(.drawableWait, CACurrentMediaTime() - wait)
-      ci.render(
-        image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
-        colorSpace: space)
+      let sx = CGFloat(drawable.texture.width) / bounds.width
+      let sy = CGFloat(drawable.texture.height) / bounds.height
+      let r = mapping.image
+      let rect = SIMD4<Float>(
+        Float(r.minX * sx), Float(r.minY * sy), Float(r.width * sx), Float(r.height * sy))
+      if videoPass?.render(
+        latest, rect: rect, amount: sharpness, target: drawable.texture, command: command) == true
+      {
+        if let timing { timing.detail.metalFrames = (timing.detail.metalFrames ?? 0) + 1 }
+      } else {
+        guard let image = composite(drawableSize) else {
+          retry(ticket)
+          return
+        }
+        if let timing { timing.detail.fallbackFrames = (timing.detail.fallbackFrames ?? 0) + 1 }
+        ci.render(
+          image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
+          colorSpace: space)
+      }
       let frame = number
       let commit = CACurrentMediaTime()
       timing?.record(.renderCPU, commit - start)
@@ -240,8 +317,7 @@ struct Desktop: UIViewRepresentable {
           self?.visible?(frame, max(0, CACurrentMediaTime() - time))
         }
       }
-      command.addCompletedHandler { [weak self, slots] buffer in
-        slots.signal()
+      command.addCompletedHandler { [weak self] buffer in
         let success = buffer.status == .completed
         let began = buffer.gpuStartTime
         let ended = buffer.gpuEndTime
@@ -249,8 +325,16 @@ struct Desktop: UIViewRepresentable {
           guard let self else { return }
           guard success else {
             self.timing?.detail.gpuErrors += 1
+            let canFallBack = self.videoPass != nil
+            self.videoPass = nil
+            if self.schedule.finish(ticket) {
+              self.enqueueDraw()
+            } else if canFallBack {
+              self.invalidateImage()
+            }
             return
           }
+          if self.schedule.finish(ticket) { self.enqueueDraw() }
           if began > 0, ended >= began {
             self.timing?.record(.gpuWait, began - commit)
             self.timing?.record(.gpu, ended - began)

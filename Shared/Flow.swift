@@ -22,12 +22,14 @@ public struct StreamGuard {
 public struct Quality {
   public private(set) var level: Int
   private let detail: Bool
+  private let responsive: Bool
   private var pressure = 0
   private var slow = 0
   private var fast = 0
   private let baseline: Int
   public init(constrained: Bool, profile: StreamProfile = .automatic) {
     detail = profile == .text
+    responsive = profile == .responsive
     baseline = max(profile.minimumLevel, constrained ? 1 : 0)
     level = baseline
   }
@@ -38,8 +40,10 @@ public struct Quality {
   public var rate: Int {
     let tiers =
       detail
-      ? [[24, 34, 44], [15, 21, 28], [8, 12, 16], [4, 6, 8]]
-      : [[18, 26, 36], [10, 16, 23], [6, 9, 12], [3, 5, 6]]
+      ? [[18, 26, 34], [13, 18, 23], [8, 11, 14], [4, 6, 8]]
+      : responsive
+        ? [[12, 16, 20], [8, 11, 15], [5, 7, 10], [3, 4, 5]]
+        : [[14, 20, 27], [10, 14, 18], [6, 9, 12], [3, 5, 6]]
     return tiers[level][budget] * 1_000_000
   }
   public mutating func sample(milliseconds: Double, mediaMS: Double = 0) -> Bool {
@@ -98,23 +102,29 @@ public struct FlightWindow {
   public private(set) var submitted: UInt64 = 0
   private var outstanding = [UInt64: Int]()
   private var local = Set<UInt64>()
+  private var issued = [UInt64: Double]()
 
   public init(fps: Int, rate: Int) {
     self.rate = rate
     limit = min(16, max(4, Int(ceil(Double(fps) * 0.16))))
   }
-  public enum Block { case local, remote, bytes }
+  public enum Block { case local, remote, bytes, age }
   public var count: Int { outstanding.count }
   public var bytes: Int { outstanding.values.reduce(0, +) }
-  public var blocked: Block? {
+  public var blocked: Block? { blocked(at: ProcessInfo.processInfo.systemUptime) }
+  public func blocked(at time: Double) -> Block? {
     if local.count >= 2 { return .local }
     if count >= limit { return .remote }
-    if bytes >= max(192 * 1024, rate / 8 * 14 / 100) { return .bytes }
+    if bytes >= max(160 * 1024, rate / 8 / 10) { return .bytes }
+    // Saturated paths can carry many very small frames. A time limit catches
+    // this even when the byte limit is not reached. Issued frames stay ordered.
+    if let oldest = issued.values.min(), time - oldest >= 0.110 { return .age }
     return nil
   }
-  public mutating func submit() -> UInt64? {
-    guard blocked == nil else { return nil }
+  public mutating func submit(at time: Double = ProcessInfo.processInfo.systemUptime) -> UInt64? {
+    guard blocked(at: time) == nil else { return nil }
     submitted += 1
+    issued[submitted] = time
     local.insert(submitted)
     outstanding[submitted] = 0
     return submitted
@@ -126,6 +136,7 @@ public struct FlightWindow {
   public mutating func ack(_ n: UInt64) {
     guard outstanding[n] != nil else { return }
     outstanding = outstanding.filter { $0.key > n }
+    issued = issued.filter { $0.key > n }
     local = local.filter { $0 > n }
   }
 }

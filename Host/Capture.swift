@@ -13,11 +13,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private var flight: FlightWindow
   struct Measurement {
     let number: UInt64
-    let skipped: Int, local: Int, remote: Int, bytes: Int, outstanding: Int, pendingBytes: Int
+    let skipped: Int, local: Int, remote: Int, bytes: Int, age: Int, outstanding: Int,
+      pendingBytes: Int
     let gap: Double?, wait: Double, encode: Double, completed: Double
   }
   private var latestAt = 0.0
   private var gap: Double?
+  private var ageBlocks = 0
   private var localBlocks = 0, remoteBlocks = 0, byteBlocks = 0
   private var skipped = 0
   private var active = true
@@ -98,6 +100,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       case .local: localBlocks += 1
       case .remote: remoteBlocks += 1
       case .bytes: byteBlocks += 1
+      case .age: ageBlocks += 1
       case nil: break
       }
     }
@@ -146,6 +149,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       let local = localBlocks
       let remote = remoteBlocks
       let bytes = byteBlocks
+      let age = ageBlocks
+      ageBlocks = 0
       let gap = self.gap
       let wait = start - latestAt
       let outstanding = flight.count
@@ -162,6 +167,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
           self.measured?(
             Measurement(
               number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
+              age: age,
               outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
               encode: completed - start, completed: completed))
           self.output(frame)

@@ -619,8 +619,46 @@ final class Client: ObservableObject {
     attempts = 0
     link?.send(.ack(id, n))
   }
+  private var motion = MotionBuffer()
+  private var motionScheduled = false
+  private var lastMotion = -Double.infinity
+  private func flushMotion() {
+    if let event = motion.take() {
+      lastMotion = now
+      _ = transmit(event)
+    }
+  }
   @discardableResult
   func send(_ event: GlassCore.Input) -> Bool {
+    guard presented, control, let stream, stamp > 0, now - heartbeat < 0.75 else {
+      _ = motion.take()
+      return false
+    }
+    if MotionBuffer.isMotion(event) {
+      let hadPending = motion.pending != nil
+      if let prior = motion.push(event) {
+        _ = transmit(prior)
+      } else if hadPending {
+        timing.detail.motionMerged = (timing.detail.motionMerged ?? 0) + 1
+      }
+      let delay = 1.0 / 120 - (now - lastMotion)
+      if delay <= 0 {
+        flushMotion()
+      } else if !motionScheduled {
+        motionScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+          guard let self, self.stream == stream else { return }
+          self.motionScheduled = false
+          self.flushMotion()
+        }
+      }
+      return true
+    }
+    // Never defer keyboard, pen or button transitions behind a motion timer.
+    if case .release = event { _ = motion.take() } else { flushMotion() }
+    return transmit(event)
+  }
+  private func transmit(_ event: GlassCore.Input) -> Bool {
     guard let link, let stream, presented, control, stamp > 0, now - heartbeat < 0.75 else {
       return false
     }
@@ -799,6 +837,9 @@ final class Client: ObservableObject {
     arrived.removeAll()
     receivedAt.removeAll()
     visibleTime = Timings()
+    motion = MotionBuffer()
+    motionScheduled = false
+    lastMotion = -Double.infinity
     lastReceipt = nil
     lastVisible = nil
     _ = timing.drain()

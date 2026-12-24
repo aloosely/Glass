@@ -169,7 +169,7 @@ for label, source in [("Mac", host), ("iPad", ipad)]:
         def allowed(field, values):
             return d.get(field) if d.get(field) in values else "?"
         config = (numeric(d, "stream", "-"), numeric(d, "build", "-"),
-                  allowed("profile", ("Adaptive","Balanced","Sharp text","Save power","Up to 120 fps")),
+                  allowed("profile", ("Adaptive","Responsive","Balanced","Sharp text","Save power","Up to 120 fps")),
                   allowed("path", ("wifi","ethernet","local","usb")),
                   "P3" if d.get("wideColor") is True else "sRGB" if d.get("wideColor") is False else "?",
                   numeric(d, "fps", "-"))
@@ -177,6 +177,8 @@ for label, source in [("Mac", host), ("iPad", ipad)]:
         for k, item in stages(row):
             groups.setdefault(k, []).append(item)
     for (seq, build, prof, path, color, hz), n in segments.items():
+        if prof == "Sharp text" and isinstance(build, int) and build >= 8:
+            prof = "Retina"
         print(f"Stream {seq} · build {build} · {prof} · {path} · {color} · {hz} Hz target · {n} intervals")
     print("Stage                       Samples    Median       P95       Max")
     for k, items in groups.items():
@@ -186,7 +188,8 @@ for label, source in [("Mac", host), ("iPad", ipad)]:
         print(f"{k:27} {n:7} {a:9.3f} {b:9.3f} {peak:9.3f}")
     for fn, keys in [(max, ("maxOutstanding", "maxBytes", "maxPending")),
                      (sum, ("localBlocked","remoteBlocked","bytesBlocked","presented","gpuBusy",
-                            "drawableMiss","gpuErrors","probes","noReceipt","noFrame","samplesCapped"))]:
+                            "ageBlocked","rateCuts","rateRecoveries","motionMerged","framesMerged",
+                            "metalFrames","fallbackFrames","drawableMiss","gpuErrors","probes","noReceipt","noFrame","samplesCapped"))]:
         counts = [(k, fn(numeric(detail(r), k, 0) for r in detailed)) for k in keys]
         print("  ".join(f"{k}={v}" for k, v in counts if v))
 

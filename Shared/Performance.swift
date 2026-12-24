@@ -200,6 +200,8 @@ public struct Detail: Codable, Equatable {
   public var fps: Int?
   public var lastFrame: UInt64?
   public var thermal: Int?
+  public var ageBlocked: Int?, rateCuts: Int?, rateRecoveries: Int?
+  public var motionMerged: Int?, framesMerged: Int?, metalFrames: Int?, fallbackFrames: Int?
   public var maxOutstanding = 0, maxBytes = 0, maxPending = 0
   public var localBlocked = 0, remoteBlocked = 0, bytesBlocked = 0
   public var samplesCapped = 0, presented = 0, gpuBusy = 0, drawableMiss = 0, gpuErrors = 0

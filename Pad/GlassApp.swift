@@ -422,17 +422,21 @@ struct Controls: View {
                 StreamProfile.allCases.filter {
                   ($0 != .highRefresh || display.supportsHighRefresh)
                     && ($0 != .text || display.lowLatency == true)
+                    && ($0 != .responsive || display.pacing == true)
+                    && ($0 != .balanced || display.pacing != true || profile == .balanced)
                 }, id: \.self
-              ) { Text($0.rawValue).tag($0) }
+              ) { Text($0.label).tag($0) }
             }
             Text(
-              profile == .text
-                ? "Prioritizes fine detail at up to 60 fps. Uses more bandwidth."
-                : profile == .economy
-                  ? "Up to 30 fps and 1440 pixels on the long edge for windows."
-                  : (profile == .highRefresh
-                    ? "120 fps target. Check rendered updates during motion."
-                    : "Up to 60 fps. Quality adjusts with the connection.")
+              profile == .responsive
+                ? "Favors quick input and smooth motion. Up to 1920 pixels wide at 60 fps."
+                : profile == .text
+                  ? "Favors small text and fine detail. Sharpening eases while the desktop moves."
+                  : profile == .economy
+                    ? "Up to 30 fps and 1440 pixels on the long edge for windows."
+                    : (profile == .highRefresh
+                      ? "120 fps target. Check rendered updates during motion."
+                      : "Up to 60 fps. Adjusts to network delays and restores detail when motion stops.")
             )
             .font(.footnote).foregroundStyle(.secondary)
           }

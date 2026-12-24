@@ -67,7 +67,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     #if !targetEnvironment(simulator)
       renderer.timing = client.timing
       renderer.configureColor(wide: client.display?.wideColor == true)
-      renderer.sharp = client.display?.profile == .text
+      renderer.profile = client.display?.profile ?? .automatic
       renderer.visible = { [weak client] n, lag in client?.didPresent(id, n, lag: lag) }
     #endif
     renderer.drawn = { [weak client] n in client?.didDraw(id, n) }
@@ -380,7 +380,9 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     guard live, editing == nil, panel == nil else { return }
     let delta = g.translation(in: self)
     g.setTranslation(.zero, in: self)
-    if let p = map?.remote(g.location(in: self)) { client.send(.scroll(p, delta.x, delta.y)) }
+    if let p = map?.remote(g.location(in: self)) {
+      client.send(.scroll(p, scrollDirection * delta.x, scrollDirection * delta.y))
+    }
   }
   private func pencilAction(_ action: UIPencilPreferredAction, key: String) {
     guard live, action != .ignore, action != .runSystemShortcut,
@@ -558,8 +560,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       case .scroll: scrolling = true
       }
     }
-    contact.isHidden = true
+    // Follow the finger locally before the next Mac frame arrives.
+    contact.isHidden = !held || t.type != .direct || !client.control
     if held {
+      contact.center = p
       move(p)
     } else {
       let dx = p.x - last.x
@@ -601,6 +605,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
         right = dt >= 0.45
         if right { clicks = 1 }
         tapAt(cursor ?? origin, right: right, count: clicks)
+        feedback(cursor ?? origin)
       }
       if held { client.send(.pointer(cursor ?? origin, .up, right: right, count: clicks)) }
       held = false
@@ -660,7 +665,7 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     impulse.end(at: time)
     let m = CADisplayLink(target: self, selector: #selector(coast))
     motion = m
-    m.preferredFramesPerSecond = 60
+    m.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     m.add(to: .main, forMode: .common)
   }
   @objc func coast() {
