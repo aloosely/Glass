@@ -1,0 +1,104 @@
+import ApplicationServices
+import CoreImage.CIFilterBuiltins
+import GlassCore
+import SwiftUI
+
+@main struct HostApp: App {
+  @StateObject private var host = Host()
+  var body: some Scene {
+    MenuBarExtra(
+      "Glass Host",
+      systemImage: host.sharing
+        ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle"
+    ) {
+      HostPanel(host: host)
+    }.menuBarExtraStyle(.window)
+  }
+}
+
+struct HostPanel: View {
+  @ObservedObject var host: Host
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Label("Glass Host", systemImage: "rectangle.on.rectangle").font(.title2.bold())
+      Text(host.name).font(.headline)
+      HStack {
+        Circle().fill(host.sharing ? Color.green : Color.secondary).frame(width: 8, height: 8)
+        Text(host.status).foregroundStyle(.secondary)
+      }
+      if host.sharing || host.code != nil {
+        Button(host.sharing ? "Stop sharing" : "Cancel pairing", role: .destructive) { host.stop() }
+          .buttonStyle(.borderedProminent)
+      }
+      if let code = host.code {
+        if let image = qr(code) {
+          Image(nsImage: image).interpolation(.none).resizable().frame(width: 166, height: 166)
+            .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 15)).frame(
+              maxWidth: .infinity)
+        }
+        Text(code).font(.system(.caption, design: .monospaced))
+        Text(
+          "Scan only with your iPad. This grants access until you forget it. Code expires in two minutes."
+        ).font(.caption).foregroundStyle(.secondary)
+      } else if let peer = host.trusted {
+        HStack {
+          Label("iPad · " + peer.prefix(6), systemImage: "ipad")
+          Spacer()
+          Button("Forget", role: .destructive) { host.forget() }
+        }
+        if host.paused {
+          Button("Resume sharing") { host.resume() }.buttonStyle(.borderedProminent)
+        }
+      } else {
+        Button("Pair iPad") { host.pair() }.buttonStyle(.borderedProminent)
+      }
+      Divider()
+      Picker("Display", selection: $host.selected) {
+        ForEach(host.screens) { Text($0.name).tag($0.id) }
+      }.onChange(of: host.selected) { host.restart() }
+      if !host.recording {
+        Button("Allow Screen Recording…") {
+          if !CGRequestScreenCaptureAccess() { settings("ScreenCapture") }
+          host.permissions()
+        }
+      }
+      Toggle("Allow window selection", isOn: $host.allowWindows).toggleStyle(.switch)
+      if host.allowWindows {
+        Text(
+          "The paired iPad can list titles and view individual windows, including covered content."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+      }
+      Toggle("Allow remote control", isOn: $host.control).toggleStyle(.switch)
+      if host.control && !host.accessibility {
+        Button("Allow Accessibility…") {
+          _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+          settings("Accessibility")
+        }
+      }
+      Divider()
+      HStack {
+        Button("Refresh access") {
+          host.permissions()
+          host.restart()
+        }
+        Spacer()
+        Button("Quit") {
+          host.stop()
+          NSApplication.shared.terminate(nil)
+        }
+      }
+    }.padding(20).frame(width: 326).onAppear { host.permissions() }
+  }
+  func settings(_ key: String) {
+    NSWorkspace.shared.open(
+      URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + key)!)
+  }
+  func qr(_ code: String) -> NSImage? {
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(("glass1:" + code).utf8)
+    guard let result = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+    else { return nil }
+    return NSImage(cgImage: CIContext().createCGImage(result, from: result.extent)!, size: .zero)
+  }
+}

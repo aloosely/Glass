@@ -1,0 +1,513 @@
+import GameController
+import GlassCore
+import UIKit
+
+final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
+  let renderer = Renderer()
+  let client: Client
+  let id: UUID
+  let screen: CGRect
+  var map: Mapping? { didSet { renderer.mapping = map } }
+  var mode: Mode = .fit
+  private var pointer = UIView()
+  private var touch: UITouch?
+  private var start = CGPoint.zero
+  private var last = CGPoint.zero
+  private var origin = CGPoint.zero
+  private var startTime: TimeInterval = 0
+  private var held = false
+  private var right = false
+  private var scrolling = false
+  private var title: UUID?
+  private var resize = false
+  private var clicks = 1
+  private var anchor = CGPoint.zero
+  private var motion: CADisplayLink?
+  private var velocity = CGPoint.zero
+  private var wheel = CGPoint.zero
+  private var panel: UIView?
+  private var windowToken: UUID?
+  private var field: UUID?
+  private var request = 0
+  private var active = false
+  var keys = KeyboardState()
+  var repeatTimer: Timer?
+  private var cursor: CGPoint?
+  private var tracking = false
+  private var movedPointer = false
+  private var pinching = false
+  private var trackpad: Bool { client.control && client.trackpad }
+  private var scrollDirection: CGFloat { client.invertScroll ? -1 : 1 }
+  lazy var editor = UITextView()
+  var editing: UUID?
+  var autoOffer: Date?
+  var latch = Set<Int>()
+  var stripActions: [UIBarButtonItem] = []
+  private var keyboardButton = UIButton(type: .system)
+
+  init(_ client: Client, _ id: UUID, _ screen: CGRect) {
+    self.client = client
+    self.id = id
+    self.screen = screen
+    request = client.keyboardRequest
+    super.init(frame: .zero)
+    isMultipleTouchEnabled = true
+    backgroundColor = .black
+    addSubview(renderer)
+    renderer.drawn = { [weak client] n in client?.didDraw(id, n) }
+    client.paint = { [weak self] in self?.renderer.update($0, $1) }
+    client.snapshot = { [weak self] in self?.renderer.freeze() }
+    client.resetInput = { [weak self] in self?.cancelLocal() }
+    client.flush()
+    pointer.frame.size = CGSize(width: 14, height: 14)
+    pointer.layer.cornerRadius = 7
+    pointer.layer.borderWidth = 2
+    pointer.layer.borderColor = UIColor.white.cgColor
+    pointer.backgroundColor = .black.withAlphaComponent(0.6)
+    pointer.isUserInteractionEnabled = false
+    pointer.isHidden = true
+    addSubview(pointer)
+    let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
+    hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+    addGestureRecognizer(hover)
+    let mouse = UIHoverGestureRecognizer(target: self, action: #selector(mouseMoved))
+    mouse.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    addGestureRecognizer(mouse)
+    let pencil = UIPencilInteraction()
+    pencil.delegate = self
+    addInteraction(pencil)
+    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
+    pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    pinch.delegate = self
+    addGestureRecognizer(pinch)
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+    pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    pan.minimumNumberOfTouches = 2
+    pan.maximumNumberOfTouches = 2
+    pan.delegate = self
+    addGestureRecognizer(pan)
+    let menu = UILongPressGestureRecognizer(target: self, action: #selector(heldMenu))
+    menu.minimumPressDuration = 0.46
+    menu.numberOfTouchesRequired = 2
+    menu.allowableMovement = 10
+    menu.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    addGestureRecognizer(menu)
+    let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled))
+    scroll.allowedScrollTypesMask = .all
+    scroll.maximumNumberOfTouches = 0
+    addGestureRecognizer(scroll)
+    let restore = UITapGestureRecognizer(target: self, action: #selector(fit))
+    restore.numberOfTouchesRequired = 2
+    restore.numberOfTapsRequired = 2
+    addGestureRecognizer(restore)
+    let magnify = UITapGestureRecognizer(target: self, action: #selector(magnified))
+    magnify.numberOfTouchesRequired = 3
+    addGestureRecognizer(magnify)
+    if client.control { configureText() }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(accessoryChanged), name: .GCKeyboardDidConnect, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(accessoryChanged), name: .GCKeyboardDidDisconnect, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(accessoryChanged), name: .GCMouseDidDisconnect, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(lostFocus), name: UIWindow.didResignKeyNotification, object: nil)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override var canBecomeFirstResponder: Bool { true }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { cancelLocal() } else if client.control && live { becomeFirstResponder() }
+  }
+  var live: Bool {
+    client.stream == id && client.presented && client.markup == nil && !client.menu
+      && window?.isKeyWindow == true
+  }
+  @objc func lostFocus() { if client.stream == id { client.release() } }
+  @objc func accessoryChanged() {
+    lostFocus()
+    if live && client.control { becomeFirstResponder() }
+  }
+  func cancelLocal() {
+    motion?.invalidate()
+    motion = nil
+    touch = nil
+    held = false
+    keys.reset()
+    repeatTimer?.invalidate()
+    repeatTimer = nil
+    tracking = false
+    movedPointer = false
+    panel?.removeFromSuperview()
+    panel = nil
+    pointer.isHidden = true
+    keyboardButton.isHidden = true
+    finishEditor()
+  }
+  func sync() {
+    guard client.stream == id else { return }
+    if mode != client.mode {
+      mode = client.mode
+      resetMap()
+    }
+    if windowToken != client.context.window {
+      panel?.removeFromSuperview()
+      panel = nil
+      windowToken = client.context.window
+    }
+    if field != client.context.field {
+      if editing != nil { finishEditor() }
+      field = client.context.field
+    }
+    if active != live {
+      active = live
+      if live && client.control {
+        becomeFirstResponder()
+        if trackpad { showCursor() }
+      }
+    }
+    if !trackpad { cursor = nil }
+    if request != client.keyboardRequest {
+      request = client.keyboardRequest
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.openEditor() }
+    }
+    if let date = autoOffer, Date().timeIntervalSince(date) < 1,
+      let fieldBox = client.context.editable, fieldBox.contains(origin),
+      GCKeyboard.coalesced == nil, editing == nil, live
+    {
+      autoOffer = nil
+      offerKeyboard()
+    }
+  }
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard !bounds.isEmpty else { return }
+    if renderer.bounds.size != bounds.size {
+      renderer.transform = .identity
+      if held { client.release() }
+      renderer.frame = bounds
+      resetMap()
+      if live && trackpad { showCursor() }
+    }
+    layoutEditor()
+  }
+  private func resetMap() {
+    guard !bounds.isEmpty else { return }
+    map = Mapping(
+      screen: screen, viewport: bounds, mode: mode,
+      focus: client.context.frame?.insetBy(dx: -12, dy: -12))
+  }
+  private func showCursor() {
+    guard let mapping = map, trackpad else { return }
+    let candidate = cursor ?? mapping.visibleCenter
+    let next =
+      mapping.viewport.contains(mapping.cursorLocation(candidate))
+      ? candidate : mapping.visibleCenter
+    cursor = next
+    pointer.center = mapping.cursorLocation(next)
+    pointer.isHidden = false
+  }
+  private func move(_ p: CGPoint) {
+    guard live, editing == nil, panel == nil, let q = map?.remote(p) else { return }
+    client.send(.pointer(q, .move, right: right, count: clicks))
+  }
+  @objc func hovered(_ g: UIHoverGestureRecognizer) {
+    guard live, editing == nil else { return }
+    let p = g.location(in: self)
+    pointer.isHidden = g.state == .ended || g.state == .cancelled || map?.remote(p) == nil
+    pointer.center = p
+    if !pointer.isHidden, touch == nil { move(p) }
+  }
+  @objc func mouseMoved(_ g: UIHoverGestureRecognizer) {
+    if touch == nil {
+      if trackpad { cursor = map?.remote(g.location(in: self)) }
+      pointer.isHidden = true
+      move(g.location(in: self))
+    }
+  }
+  @objc func heldMenu(_ g: UILongPressGestureRecognizer) {
+    if live, g.state == .began { client.showMenu() }
+  }
+  @objc func fit() {
+    mode = .fit
+    client.mode = .fit
+    resetMap()
+    if trackpad { showCursor() }
+  }
+  @objc func magnified(_ g: UITapGestureRecognizer) {
+    let p = g.location(in: self)
+    map?.zoom(2.5, from: p, to: CGPoint(x: bounds.midX, y: bounds.midY))
+    if trackpad { showCursor() }
+  }
+  func gestureRecognizer(
+    _ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+  ) -> Bool {
+    g is UIPinchGestureRecognizer || other is UIPinchGestureRecognizer
+  }
+  @objc func pinched(_ g: UIPinchGestureRecognizer) {
+    let p = g.location(in: self)
+    pinching = g.state == .began || g.state == .changed
+    if g.state == .changed {
+      map?.zoom(g.scale, from: p, to: p)
+      if trackpad { showCursor() }
+      g.scale = 1
+    }
+  }
+  @objc func panned(_ g: UIPanGestureRecognizer) {
+    let p = g.location(in: self)
+    if g.state == .began { anchor = p }
+    if g.state == .changed {
+      if trackpad {
+        if live && !pinching && editing == nil && panel == nil {
+          showCursor()
+          if let cursor {
+            client.send(
+              .scroll(
+                cursor, (p.x - anchor.x) * scrollDirection, (p.y - anchor.y) * scrollDirection))
+          }
+        }
+      } else {
+        map?.zoom(1, from: anchor, to: p)
+      }
+      anchor = p
+    }
+  }
+  @objc func scrolled(_ g: UIPanGestureRecognizer) {
+    guard live, editing == nil, panel == nil else { return }
+    let delta = g.translation(in: self)
+    g.setTranslation(.zero, in: self)
+    if let p = map?.remote(g.location(in: self)) { client.send(.scroll(p, delta.x, delta.y)) }
+  }
+  private func pencilAction(_ action: UIPencilPreferredAction) {
+    guard live, action != .ignore, action != .runSystemShortcut,
+      UserDefaults.standard.object(forKey: "pencilMenu") as? Bool != false
+    else { return }
+    if action == .showContextualPalette {
+      client.showMenu()
+    } else if action == .switchPrevious || action == .switchEraser || action == .showColorPalette
+      || action == .showInkAttributes
+    {
+      client.release()
+      client.markup = renderer.freeze()
+    }
+  }
+  func pencilInteraction(
+    _ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
+  ) {
+    if squeeze.phase == .ended { pencilAction(UIPencilInteraction.preferredSqueezeAction) }
+  }
+  func pencilInteraction(
+    _ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap
+  ) { pencilAction(UIPencilInteraction.preferredTapAction) }
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard live, let t = touches.first, t.view === self else { return }
+    if let panel {
+      panel.removeFromSuperview()
+      self.panel = nil
+      return
+    }
+    if editing != nil {
+      finishEditor()
+      return
+    }
+    keyboardButton.isHidden = true
+    autoOffer = nil
+    motion?.invalidate()
+    motion = nil
+    if touch?.type == .pencil && t.type == .direct { return }
+    if touch != nil || touches.count > 1 {
+      client.release()
+      return
+    }
+    start = t.preciseLocation(in: self)
+    last = start
+    startTime = t.timestamp
+    tracking = trackpad && t.type == .direct
+    movedPointer = false
+    if tracking { showCursor() }
+    guard let p = tracking ? cursor : map?.remote(start) else { return }
+    origin = p
+    touch = t
+    clicks = min(2, max(1, t.tapCount))
+    scrolling = false
+    held = false
+    right = event?.buttonMask.contains(.secondary) == true
+    title = nil
+    resize = false
+    velocity = .zero
+    if t.type != .direct {
+      press()
+      return
+    }
+    if tracking { return }
+    if let r = client.context.frame, let id = client.context.window {
+      if r.contains(p), p.y - r.minY < 32 { title = id }
+      resize = r.insetBy(dx: -6, dy: -6).contains(p) && !r.insetBy(dx: 6, dy: 6).contains(p)
+    }
+  }
+  private func press() {
+    held = true
+    client.send(.pointer(origin, .down, right: right, count: clicks))
+  }
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard live, let t = touch, touches.contains(t) else { return }
+    let p = t.preciseLocation(in: self)
+    if t.type == .pencil {
+      pointer.center = p
+      pointer.isHidden = false
+    }
+    if tracking {
+      if !movedPointer {
+        guard hypot(p.x - start.x, p.y - start.y) > 4 else { return }
+        movedPointer = true
+        if t.timestamp - startTime >= 0.23 || clicks > 1 { press() }
+      }
+      let delta = CGPoint(x: p.x - last.x, y: p.y - last.y)
+      if let next = map?.track(cursor, by: delta) {
+        cursor = next
+        showCursor()
+        client.send(.pointer(next, .move, right: false, count: clicks))
+      }
+      last = p
+      return
+    }
+    if !held && !scrolling {
+      guard hypot(p.x - start.x, p.y - start.y) > 6 else { return }
+      if title != nil || resize || t.timestamp - startTime > 0.23 || clicks > 1 {
+        press()
+      } else {
+        scrolling = true
+      }
+    }
+    if held {
+      move(p)
+    } else {
+      let dx = p.x - last.x
+      let dy = p.y - last.y
+      velocity = CGPoint(x: dx * scrollDirection, y: dy * scrollDirection)
+      wheel = origin
+      client.send(.scroll(origin, velocity.x * 1.5, velocity.y * 1.5))
+    }
+    last = p
+  }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard live, let t = touch, touches.contains(t) else { return }
+    touch = nil
+    pointer.isHidden = true
+    let p = t.preciseLocation(in: self)
+    let dt = t.timestamp - startTime
+    if tracking {
+      tracking = false
+      showCursor()
+      if !movedPointer {
+        right = dt >= 0.45
+        if right { clicks = 1 }
+        press()
+      }
+      if held { client.send(.pointer(cursor ?? origin, .up, right: right, count: clicks)) }
+      held = false
+      return
+    }
+    if scrolling {
+      if hypot(velocity.x, velocity.y) > 3 {
+        let m = CADisplayLink(target: self, selector: #selector(coast))
+        motion = m
+        m.preferredFramesPerSecond = 60
+        m.add(to: .main, forMode: .common)
+      }
+      return
+    }
+    if !held {
+      if dt >= 0.45 {
+        right = true
+        clicks = 1
+      } else if client.control, let bar = client.context.menuBar, bar.contains(origin),
+        client.context.application != nil
+      {
+        client.showMenu(commands: true)
+        return
+      } else if let controls = client.context.controls, let id = client.context.window,
+        map?.local(controls).insetBy(dx: -14, dy: -14).contains(start) == true
+      {
+        showWindow(id)
+        return
+      } else if let title, clicks == 2 {
+        client.send(.window(.zoom, title))
+        return
+      }
+      press()
+    }
+    client.send(
+      .pointer(map?.remote(p) ?? map?.remote(last) ?? origin, .up, right: right, count: clicks))
+    held = false
+    if let title, dt < 0.38, abs(p.x - start.x) > bounds.width * 0.18,
+      abs(p.y - start.y) < abs(p.x - start.x) * 0.55
+    {
+      client.send(.window(p.x > start.x ? .right : .left, title))
+    }
+    if t.type == .direct && !right && dt < 0.45 && hypot(p.x - start.x, p.y - start.y) < 6 {
+      autoOffer = Date()
+      sync()
+    }
+  }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch, touches.contains(touch) { client.release() }
+  }
+  @objc func coast() {
+    velocity.x *= 0.89
+    velocity.y *= 0.89
+    guard live, hypot(velocity.x, velocity.y) > 0.7 else {
+      motion?.invalidate()
+      motion = nil
+      return
+    }
+    client.send(.scroll(wheel, velocity.x, velocity.y))
+  }
+  private func offerKeyboard() {
+    guard let r = client.context.caret ?? client.context.editable, let rect = map?.local(r) else {
+      return
+    }
+    keyboardButton.configuration = .prominentGlass()
+    keyboardButton.configuration?.image = UIImage(systemName: "keyboard")
+    keyboardButton.accessibilityLabel = "Type or Scribble"
+    keyboardButton.addTarget(self, action: #selector(openEditor), for: .touchUpInside)
+    keyboardButton.frame = CGRect(
+      x: max(8, min(rect.maxX, bounds.width - 64)),
+      y: max(8, min(rect.maxY + 6, bounds.height - 60)), width: 52, height: 44)
+    keyboardButton.isHidden = false
+    addSubview(keyboardButton)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      self?.keyboardButton.isHidden = true
+    }
+  }
+  private func showWindow(_ token: UUID) {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 3
+    stack.distribution = .fillEqually
+    for action in WindowAction.allCases {
+      let b = UIButton(
+        type: .system,
+        primaryAction: UIAction(title: action.rawValue.capitalized) { [weak self] _ in
+          guard let self, self.client.context.window == token else { return }
+          self.panel?.removeFromSuperview()
+          self.panel = nil
+          self.client.send(.window(action, token))
+        })
+      b.configuration = .glass()
+      b.configuration?.title = action.rawValue.capitalized
+      b.tintColor = action == .close ? .systemRed : .label
+      stack.addArrangedSubview(b)
+    }
+    let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    card.frame = CGRect(
+      x: max(6, min(start.x - 32, bounds.width - 194)),
+      y: max(6, min(start.y + 8, bounds.height - 330)), width: 188, height: 320)
+    card.layer.cornerRadius = 24
+    card.clipsToBounds = true
+    card.contentView.addSubview(stack)
+    stack.frame = card.bounds.insetBy(dx: 10, dy: 10)
+    panel = card
+    addSubview(card)
+  }
+}

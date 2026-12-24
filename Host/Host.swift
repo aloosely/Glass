@@ -1,0 +1,497 @@
+import AppKit
+import Combine
+import GlassCore
+import Network
+import ScreenCaptureKit
+
+final class Host: ObservableObject {
+  @Published var status = "Starting"
+  @Published var code: String?
+  @Published var trusted: String?
+  @Published var sharing = false
+  @Published var paused = false
+  @Published var recording = CGPreflightScreenCaptureAccess()
+  @Published var accessibility = AXIsProcessTrusted()
+  @Published var control = UserDefaults.standard.bool(forKey: "control") {
+    didSet {
+      UserDefaults.standard.set(control, forKey: "control")
+      if sharing { restart() }
+    }
+  }
+  @Published var allowWindows = UserDefaults.standard.bool(forKey: "allowWindows") {
+    didSet {
+      UserDefaults.standard.set(allowWindows, forKey: "allowWindows")
+      if !allowWindows && source != nil {
+        end("Window sharing stopped")
+      } else if sharing {
+        restart()
+      }
+    }
+  }
+  @Published var selected = CGMainDisplayID()
+  private struct WindowSource {
+    let choice: WindowOption
+    let windowID: CGWindowID
+    let owner: pid_t
+    func matches(_ w: SCWindow) -> Bool {
+      w.windowID == windowID && w.owningApplication?.processID == owner && w.windowLayer == 0
+    }
+  }
+  private var source: WindowSource?
+  private var catalog = WindowCatalog<WindowSource>()
+  private var listingWindows = false
+  private var recovery = VideoRecovery()
+  @Published var screens: [Display] = []
+  private var listener: NWListener?
+  private var link: Link?
+  private var capture: Capture?
+  private var gate = StreamGuard()
+  private var quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
+  private var codec: Codec = .h264
+  private var ticks = [Double]()
+  private var lastEcho: Double = 0
+  private var lastContext = Context()
+  private var expires: Double = 0
+  private var timer: Timer?
+  private let input = InputRouter()
+  private let appMenus = AppMenus()
+  private var locked = false
+  private var current: Display? { screens.first { $0.id == selected } }
+  private var now: Double { ProcessInfo.processInfo.systemUptime }
+  private var canControl: Bool { source == nil && control && accessibility && !locked }
+  private let hostID: String
+  var name: String {
+    let model = String((HostName.value).prefix(30))
+    return model + " · " + hostID
+  }
+  init() {
+    hostID = UserDefaults.standard.string(forKey: "host") ?? String(UUID().uuidString.prefix(8))
+    UserDefaults.standard.set(hostID, forKey: "host")
+    refreshScreens()
+    let center = NSWorkspace.shared.notificationCenter
+    for event in [
+      NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+      NSWorkspace.sessionDidResignActiveNotification,
+    ] {
+      center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in self?.lock()
+      }
+    }
+    for event in [
+      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.sessionDidBecomeActiveNotification,
+    ] {
+      center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+        self?.unlock()
+      }
+    }
+    DistributedNotificationCenter.default().addObserver(
+      forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+    ) { [weak self] _ in self?.lock() }
+    DistributedNotificationCenter.default().addObserver(
+      forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
+    ) { [weak self] _ in self?.unlock() }
+    NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.refreshScreens()
+      if self?.sharing == true { self?.restart() }
+    }
+    NotificationCenter.default.addObserver(
+      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.stop() }
+    resume()
+    let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.heartbeat() }
+    RunLoop.main.add(t, forMode: .common)
+    timer = t
+  }
+  private func refreshScreens() {
+    screens = NSScreen.screens.compactMap { s in
+      guard let id = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else {
+        return nil
+      }
+      return Display(id, s.localizedName, CGDisplayBounds(id))
+    }
+    if current == nil { selected = CGMainDisplayID() }
+  }
+  private var sessionUnlocked: Bool {
+    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return info["CGSSessionScreenIsLocked"] as? Bool != true
+      && info[kCGSessionOnConsoleKey as String] as? Bool == true
+  }
+  private func lock() {
+    locked = true
+    cancelListener()
+    code = nil
+    end("Mac locked or asleep")
+  }
+  private func unlock() {
+    if sessionUnlocked {
+      locked = false
+      if !paused { resume() }
+    }
+  }
+  func permissions() {
+    recording = CGPreflightScreenCaptureAccess()
+    accessibility = AXIsProcessTrusted()
+  }
+  func resume() {
+    paused = false
+    permissions()
+    do {
+      guard let key = try Vault.read("iPad") else {
+        trusted = nil
+        status = "Ready to pair"
+        return
+      }
+      trusted = UserDefaults.standard.string(forKey: "peer") ?? "iPad"
+      listen(key)
+    } catch { status = "Couldn’t read Keychain" }
+  }
+  func pair() {
+    guard trusted == nil, !sharing, !locked, sessionUnlocked else { return }
+    paused = false
+    let value = NetworkPolicy.key().prefix(16).map { String(format: "%02x", $0) }.joined()
+    expires = now + 120
+    code = value
+    listen(NetworkPolicy.bootstrap(value)!)
+  }
+  func forget() {
+    stop()
+    do {
+      try Vault.remove("iPad")
+      UserDefaults.standard.removeObject(forKey: "peer")
+      trusted = nil
+      status = "Ready to pair"
+    } catch { status = "Couldn’t remove iPad from Keychain" }
+  }
+  func stop() {
+    paused = true
+    cancelListener()
+    code = nil
+    end("Sharing stopped")
+  }
+  private func cancelListener() {
+    listener?.cancel()
+    listener = nil
+  }
+  private func listen(_ key: Data) {
+    cancelListener()
+    guard !locked, !paused else { return }
+    do {
+      let l = try NWListener(using: NetworkPolicy.parameters(key))
+      listener = l
+      l.service = .init(name: name, type: NetworkPolicy.service)
+      l.stateUpdateHandler = { [weak self, weak l] state in
+        guard let self, let l, self.listener === l else { return }
+        switch state {
+        case .ready:
+          if !self.sharing { self.status = self.code == nil ? "Available" : "Scan on iPad" }
+        case .failed, .waiting: self.status = "Check Local Network access"
+        default: break
+        }
+      }
+      l.newConnectionHandler = { [weak self, weak l] c in
+        guard let self, let l, self.listener === l, self.link == nil, self.sessionUnlocked,
+          !self.locked, !self.paused
+        else {
+          c.cancel()
+          return
+        }
+        let link = Link(c)
+        self.link = link
+        self.lastEcho = self.now
+        link.closed = { [weak self, weak link] in
+          guard let self, self.link === link else { return }
+          self.cleanup()
+          self.status = self.code == nil ? "Available" : "Scan on iPad"
+        }
+        link.received = { [weak self, weak link] packet in
+          guard let self, self.link === link, case .message(let m) = packet else {
+            link?.close()
+            return
+          }
+          self.receive(m)
+        }
+        link.start()
+      }
+      l.start(queue: .main)
+    } catch { status = "Cannot advertise this Mac" }
+  }
+  private func receive(_ msg: Message) {
+    guard sessionUnlocked, !locked, !paused else {
+      lock()
+      return
+    }
+    if !sharing {
+      guard case .hello(1, let host, let client, let key) = msg, host == hostID else {
+        link?.close()
+        return
+      }
+      if code != nil {
+        guard now < expires, let key, key.count == 32 else {
+          link?.close()
+          return
+        }
+        do { try Vault.save(key, as: "iPad") } catch {
+          end("Keychain error")
+          return
+        }
+        trusted = client.uuidString
+        UserDefaults.standard.set(client.uuidString, forKey: "peer")
+        code = nil
+        listen(key)
+      } else if key != nil || client.uuidString != trusted {
+        link?.close()
+        return
+      }
+      link?.send(.accepted)
+      permissions()
+      guard recording else {
+        end("Allow Screen Recording on the Mac")
+        return
+      }
+      sharing = true
+      status = "Sharing with iPad"
+      lastEcho = now
+      codec = .h264
+      restart()
+      return
+    }
+    switch msg {
+    case .echo(let t):
+      guard let index = ticks.firstIndex(of: t) else { return }
+      ticks.removeFirst(index + 1)
+      lastEcho = t
+      if gate.presented && quality.sample(milliseconds: (now - t) * 1000) { restart() }
+    case .ack(let id, let n):
+      guard gate.id == id else { return }
+      gate.confirm(id)
+      capture?.ack(n)
+    case .requestMenu(let id, let t, let request, let action):
+      func respond(_ response: MenuResponse) {
+        guard self.sharing, self.gate.id == id else { return }
+        self.link?.send(.menuReply(id, request, response))
+      }
+      guard canControl, gate.allows(id, stamp: t, now: now),
+        let display = current, display.bounds == CGDisplayBounds(selected),
+        let front = NSWorkspace.shared.frontmostApplication
+      else {
+        respond(.unavailable)
+        return
+      }
+      input.release()
+      let context = input.ax.snapshot(display.bounds)
+      guard !context.secure, context.application != nil else {
+        respond(.unavailable)
+        return
+      }
+      appMenus.request(
+        action, stream: id, app: front, window: context.window,
+        valid: { [weak self] executing in
+          guard let self, self.sharing, self.sessionUnlocked, self.canControl,
+            self.gate.id == id, self.gate.presented, self.now - self.lastEcho < 0.9,
+            display.bounds == CGDisplayBounds(self.selected),
+            AXIsProcessTrusted()
+          else { return false }
+          let fresh = self.input.ax.snapshot(display.bounds)
+          return (!executing || self.gate.allows(id, stamp: t, now: self.now))
+            && !fresh.secure && fresh.window == context.window && fresh.field == context.field
+            && fresh.application == context.application
+        }, reply: respond)
+    case .input(let id, let t, let event):
+      guard canControl, gate.allows(id, stamp: t, now: now), let screen = current,
+        screen.bounds == CGDisplayBounds(selected)
+      else {
+        input.release()
+        return
+      }
+      appMenus.invalidate()
+      input.apply(event, screen: screen.bounds)
+    case .refreshVideo(let stream):
+      guard gate.id == stream else { return }
+      guard recovery.request(now: now) else {
+        end("Video recovery failed.")
+        return
+      }
+      restart()
+    case .listWindows(let stream, let token):
+      guard allowWindows, gate.presented, gate.id == stream, !listingWindows else { return }
+      listingWindows = true
+      Task { @MainActor [weak self] in
+        let content = try? await SCShareableContent.excludingDesktopWindows(
+          true, onScreenWindowsOnly: true)
+        guard let self, self.gate.id == stream else { return }
+        defer { self.listingWindows = false }
+        guard self.sharing, self.sessionUnlocked, self.allowWindows, let screen = self.current
+        else { return }
+        let list = (content?.windows ?? []).compactMap { w -> (WindowOption, WindowSource)? in
+          guard let owner = w.owningApplication, owner.processID != getpid(), w.windowLayer == 0,
+            w.isOnScreen, screen.bounds.intersects(w.frame), !owner.applicationName.isEmpty,
+            WindowResolution(size: w.frame.size, limit: self.quality.width) != nil
+          else { return nil }
+          let option = WindowOption(application: owner.applicationName, title: w.title ?? "")
+          return (
+            option, WindowSource(choice: option, windowID: w.windowID, owner: owner.processID)
+          )
+        }
+        let result = self.catalog.replace(list, for: stream, now: self.now)
+        self.link?.send(.windows(stream, token, result))
+      }
+    case .watchWindow(let stream, let token):
+      guard allowWindows, gate.presented, gate.id == stream,
+        let choice = catalog.take(token, for: stream, now: now)
+      else {
+        end("The window list changed. Reconnect to refresh it.")
+        return
+      }
+      source = choice
+      restart()
+    case .select(let id, let requested):
+      guard screens.contains(where: { $0.id == id }) else { return }
+      source = nil
+      selected = id
+      codec = requested
+      restart()
+    case .end: link?.close()
+    default: link?.close()
+    }
+  }
+  private func heartbeat() {
+    if !sessionUnlocked {
+      if !locked { lock() }
+      return
+    }
+    if locked { unlock() }
+    if code != nil && now >= expires {
+      stop()
+      status = "Pairing expired"
+      return
+    }
+    guard let link else { return }
+    if now - lastEcho > 0.9 {
+      input.release()
+      appMenus.invalidate()
+    }
+    if now - lastEcho > Watchdog.timeout(authenticated: sharing, presented: gate.presented) {
+      link.close()
+      return
+    }
+    guard sharing else { return }
+    let t = now
+    ticks.append(t)
+    link.send(.tick(t))
+    if accessibility != AXIsProcessTrusted() {
+      permissions()
+      restart()
+      return
+    }
+    if canControl, gate.presented, let screen = current {
+      let context = input.ax.snapshot(screen.bounds)
+      if context != lastContext {
+        if context.window != lastContext.window || context.field != lastContext.field
+          || context.application != lastContext.application
+        {
+          appMenus.invalidate()
+          input.release()
+        }
+        lastContext = context
+        link.send(.context(context))
+      }
+    }
+  }
+  func restart() {
+    guard sharing else { return }
+    guard let screen = current else {
+      end("Display unavailable")
+      return
+    }
+    resetStream()
+    let id = gate.id
+    status = "Starting capture"
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        let content = try await SCShareableContent.excludingDesktopWindows(
+          false, onScreenWindowsOnly: true)
+        guard self.gate.id == id else { return }
+        guard let display = content.displays.first(where: { $0.displayID == screen.id }) else {
+          end("Display unavailable")
+          return
+        }
+        var announced = screen
+        announced.allowsWindows = allowWindows
+        let w: Int
+        let h: Int
+        let captureSource: Capture.Source
+        if let source {
+          guard allowWindows, let target = content.windows.first(where: source.matches),
+            target.isOnScreen, target.frame.intersects(screen.bounds),
+            let size = WindowResolution(size: target.frame.size, limit: quality.width)
+          else {
+            end("The selected window is unavailable.")
+            return
+          }
+          captureSource = .window(target)
+          announced.window = source.choice
+          announced.bounds = CGRect(origin: .zero, size: target.frame.size)
+          w = size.width
+          h = size.height
+        } else {
+          captureSource = .desktop(display)
+          w = min(quality.width, Int(screen.bounds.width * 2))
+          h = 2 * Int((Double(w) * screen.bounds.height / screen.bounds.width / 2).rounded())
+        }
+        let capture = try Capture(
+          id: id, source: captureSource, width: w, height: h, codec: codec, rate: quality.rate
+        ) { [weak self] frame in
+          DispatchQueue.main.async {
+            guard let self, self.gate.id == id else { return }
+            guard let frame else {
+              self.end("Capture interrupted")
+              return
+            }
+            self.link?.write(.video(frame))
+          }
+        }
+        self.capture = capture
+        link?.send(.stream(id, announced, screens, codec, w, h, canControl))
+        try await capture.start()
+        if gate.id == id {
+          status =
+            "\(source.map { $0.choice.application + " window · View only" } ?? screen.name) · \(codec.rawValue) · \(w) × \(h)"
+        }
+      } catch {
+        if self.gate.id == id { self.end("Capture failed. Check Screen Recording and relaunch.") }
+      }
+    }
+  }
+  private func resetStream() {
+    gate = StreamGuard()
+    catalog = WindowCatalog()
+    listingWindows = false
+    input.release()
+    input.ax.reset()
+    appMenus.invalidate()
+    lastContext = Context()
+    capture?.stop()
+    capture = nil
+  }
+  private func cleanup() {
+    link = nil
+    sharing = false
+    recovery = VideoRecovery()
+    source = nil
+    ticks.removeAll()
+    resetStream()
+  }
+  private func end(_ reason: String) {
+    let old = link
+    cleanup()
+    status = reason
+    old?.write(.message(.end(reason))) { old?.close() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { old?.close() }
+  }
+}
+private enum HostName {
+  static let value = Foundation.Host.current().localizedName ?? "MacBook Air"
+}

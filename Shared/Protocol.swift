@@ -1,0 +1,144 @@
+import CoreGraphics
+import Foundation
+
+public enum Codec: String, Codable, CaseIterable {
+  case h264 = "H.264"
+  case hevc = "HEVC"
+}
+public enum Mode: String, CaseIterable {
+  case fit = "Fit"
+  case fill = "Fill"
+  case focus = "Focus"
+}
+public enum WindowAction: String, Codable, CaseIterable {
+  case close, minimize, zoom, left, right, center
+}
+public enum ButtonPhase: String, Codable { case move, down, up }
+public enum Input: Codable {
+  case pointer(CGPoint, ButtonPhase, right: Bool, count: Int)
+  case scroll(CGPoint, Double, Double)
+  case key(Int, Bool)
+  case repeatKey(Int)
+  case text(String, UUID)
+  case window(WindowAction, UUID)
+  case release
+}
+
+public struct Display: Codable, Identifiable, Equatable {
+  public var id: UInt32
+  public var name: String
+  public var bounds: CGRect
+  public var allowsWindows: Bool?
+  public var window: WindowOption?
+  public init(_ id: UInt32, _ name: String, _ bounds: CGRect) {
+    self.id = id
+    self.name = name
+    self.bounds = bounds
+  }
+}
+
+public struct Context: Codable, Equatable {
+  public var window: UUID?
+  public var frame: CGRect?
+  public var controls: CGRect?
+  public var field: UUID?
+  public var editable: CGRect?
+  public var caret: CGRect?
+  public var secure = false
+  public var menuBar: CGRect?
+  public var application: String?
+  public init() {}
+}
+
+public enum Message: Codable {
+  case hello(version: Int, host: String, client: UUID, replacement: Data?)
+  case accepted
+  case stream(UUID, Display, [Display], Codec, Int, Int, Bool)
+  case select(UInt32, Codec)
+  case refreshVideo(UUID)
+  case listWindows(UUID, UUID)
+  case windows(UUID, UUID, [WindowOption])
+  case watchWindow(UUID, UUID)
+  case context(Context)
+  case input(UUID, Double, Input)
+  case requestMenu(UUID, Double, UUID, MenuRequest)
+  case menuReply(UUID, UUID, MenuResponse)
+  case tick(Double)
+  case echo(Double)
+  case ack(UUID, UInt64)
+  case end(String)
+}
+
+public struct VideoFrame {
+  public let stream: UUID
+  public let number: UInt64
+  public let sets: [Data]
+  public let bytes: Data
+  public init(_ stream: UUID, _ number: UInt64, _ sets: [Data], _ bytes: Data) {
+    self.stream = stream
+    self.number = number
+    self.sets = sets
+    self.bytes = bytes
+  }
+}
+
+// Big endian length prefix includes the tag. Video payload stays binary.
+public enum Packet {
+  case message(Message)
+  case video(VideoFrame)
+  public enum Failure: Error { case invalid }
+  public static let limit = 8 * 1024 * 1024
+  public func encoded() throws -> Data {
+    var data = Data(count: 4)
+    switch self {
+    case .message(let msg):
+      data.append(0)
+      data.append(try JSONEncoder().encode(msg))
+      guard data.count <= 65540 else { throw Failure.invalid }
+    case .video(let frame):
+      guard frame.sets.count <= 3 else { throw Failure.invalid }
+      data.append(1)
+      var id = frame.stream.uuid
+      withUnsafeBytes(of: &id) { data.append(contentsOf: $0) }
+      var n = frame.number.bigEndian
+      withUnsafeBytes(of: &n) { data.append(contentsOf: $0) }
+      data.append(UInt8(frame.sets.count))
+      for set in frame.sets {
+        guard let size = UInt16(exactly: set.count), size > 0 else { throw Failure.invalid }
+        var length = size.bigEndian
+        withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+        data.append(set)
+      }
+      data.append(frame.bytes)
+    }
+    guard data.count - 4 <= Packet.limit else { throw Failure.invalid }
+    var length = UInt32(data.count - 4).bigEndian
+    withUnsafeBytes(of: &length) { data.replaceSubrange(0..<4, with: $0) }
+    return data
+  }
+  public static func decode(_ body: Data) throws -> Packet {
+    guard body.count <= limit else { throw Failure.invalid }
+    var offset = 0
+    func take(_ n: Int) throws -> Data {
+      guard n > 0, n <= body.count - offset else { throw Failure.invalid }
+      defer { offset += n }
+      return body.subdata(in: (body.startIndex + offset)..<(body.startIndex + offset + n))
+    }
+    func read<T>(_ type: T.Type) throws -> T {
+      try take(MemoryLayout<T>.size).withUnsafeBytes { $0.loadUnaligned(as: T.self) }
+    }
+    switch try read(UInt8.self) {
+    case 0 where body.count <= 65536:
+      return .message(try JSONDecoder().decode(Message.self, from: body.dropFirst()))
+    case 1:
+      let id = UUID(uuid: try read(uuid_t.self))
+      let n = try read(UInt64.self).bigEndian
+      let count = try read(UInt8.self)
+      guard count <= 3 else { throw Failure.invalid }
+      var sets = [Data]()
+      for _ in 0..<count { sets.append(try take(Int(try read(UInt16.self).bigEndian))) }
+      return .video(VideoFrame(id, n, sets, try take(body.count - offset)))
+    default: throw Failure.invalid
+    }
+  }
+}

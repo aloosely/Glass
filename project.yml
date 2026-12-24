@@ -1,0 +1,71 @@
+name: Glass
+options:
+  deploymentTarget:
+    iOS: '26.0'
+    macOS: '26.0'
+packages:
+  GlassCore:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Glass Host:
+    type: application
+    platform: macOS
+    sources: [Host]
+    dependencies:
+      - package: GlassCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.brianchen.glass.host
+        ENABLE_HARDENED_RUNTIME: YES
+    info:
+      path: Host/Info.plist
+      properties:
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: Allow your iPad to find this Mac and connect to Glass.
+        NSBonjourServices: [_glasspad._tcp]
+        NSScreenCaptureUsageDescription: Share the selected display with your paired iPad.
+    scheme: {}
+  Glass:
+    type: application
+    platform: iOS
+    sources: [Pad]
+    dependencies:
+      - package: GlassCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.brianchen.glass.pad
+        TARGETED_DEVICE_FAMILY: '2'
+        SUPPORTS_MACCATALYST: NO
+    info:
+      path: Pad/Info.plist
+      properties:
+        NSLocalNetworkUsageDescription: Find your Macs and connect over an encrypted local link.
+        NSBonjourServices: [_glasspad._tcp]
+        NSCameraUsageDescription: Scan the pairing code shown by Glass Host on your Mac.
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        CADisableMinimumFrameDurationOnPhone: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationLandscapeLeft]
+    scheme:
+      testTargets: [GlassUITests]
+  GlassUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Glass
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.brianchen.glass.uiTests
+        TEST_TARGET_NAME: Glass

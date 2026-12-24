@@ -1,0 +1,304 @@
+import GlassCore
+import SwiftUI
+
+#if canImport(VisionKit)
+  import VisionKit
+#endif
+
+@main struct GlassApp: App {
+  @StateObject var client = Client()
+  @Environment(\.scenePhase) private var phase
+  var body: some Scene {
+    WindowGroup {
+      Root(client: client)
+        .overlay {
+          if phase != .active && client.target != nil { Color.black.ignoresSafeArea() }
+        }
+        .onChange(of: phase) {
+          if phase != .active { client.release() }
+          if phase == .background { client.disconnect() }
+          if phase == .active && client.target == nil { client.browse() }
+        }
+    }
+  }
+}
+struct Root: View {
+  @ObservedObject var client: Client
+  var body: some View {
+    ZStack {
+      if let mac = client.target {
+        Color.black.ignoresSafeArea()
+        if client.hasImage, let stream = client.stream, let display = client.display {
+          Desktop(client: client, id: stream, screen: display.bounds)
+            .id(stream).ignoresSafeArea()
+        }
+        if !client.presented {
+          VStack(spacing: 18) {
+            ProgressView()
+            Text(mac.name).font(.headline)
+            Text(client.status).foregroundStyle(.secondary)
+            Button("Cancel") { client.disconnect() }.buttonStyle(.glass)
+          }.environment(\.colorScheme, .dark)
+        }
+        if let image = client.markup { Markup(image: image) { client.markup = nil } }
+      } else {
+        Chooser(client: client)
+      }
+    }
+    .statusBarHidden(client.target != nil)
+    .persistentSystemOverlays(client.target == nil ? .automatic : .hidden)
+    .sheet(item: $client.pairing) { mac in PairView(client: client, mac: mac) }
+    .sheet(isPresented: $client.menu) {
+      Controls(client: client).presentationDetents([.medium, .large])
+    }
+    .onChange(of: client.presented) { UIApplication.shared.isIdleTimerDisabled = client.presented }
+  }
+}
+struct Chooser: View {
+  @ObservedObject var client: Client
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var scheme
+  var body: some View {
+    ZStack {
+      Color(uiColor: .systemGroupedBackground)
+      RadialGradient(
+        colors: [.blue.opacity(scheme == .dark ? 0.20 : 0.10), .clear], center: .top,
+        startRadius: 0, endRadius: 560)
+      ViewThatFits(in: .vertical) {
+        content
+        ScrollView { content }
+      }
+    }
+    .overlay(alignment: .topTrailing) {
+      Menu {
+        Toggle("Include nearby peer-to-peer Wi-Fi", isOn: $client.nearby)
+        Button("Refresh", systemImage: "arrow.clockwise") { client.browse() }
+        ForEach(client.remembered.keys.sorted(), id: \.self) { id in
+          Button("Forget \(client.remembered[id] ?? id)", role: .destructive) { client.forget(id) }
+        }
+      } label: {
+        Image(systemName: "ellipsis").font(.title3.bold()).frame(width: 34, height: 34)
+      }
+      .accessibilityLabel("Connection options").buttonStyle(.glass).padding(24)
+    }
+  }
+  private var content: some View {
+    VStack(spacing: 26) {
+      VStack(spacing: 14) {
+        Image(systemName: "rectangle.on.rectangle.fill").font(.system(size: 58, weight: .medium))
+          .symbolRenderingMode(.palette).foregroundStyle(
+            .linearGradient(
+              colors: [.cyan, .blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing),
+            .blue.opacity(0.35))
+        Text("Glass").font(.system(.largeTitle, design: .default, weight: .bold))
+      }
+      if client.macs.isEmpty {
+        VStack(spacing: 12) {
+          HStack {
+            ProgressView().controlSize(.small)
+            Text("Looking for Macs").font(.headline)
+          }
+          Text("Open Glass Host in the Mac menu bar and choose Pair iPad.").foregroundStyle(
+            .secondary)
+        }.padding(22)
+      } else {
+        VStack(spacing: 12) {
+          ForEach(client.macs) { mac in
+            Button {
+              client.choose(mac)
+            } label: {
+              HStack(spacing: 18) {
+                Image(systemName: "laptopcomputer").font(.largeTitle).foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 5) {
+                  Text(mac.name).font(.headline)
+                  Text(client.remembered[mac.id] == nil ? "Pair with Mac" : "Connect").font(
+                    .subheadline
+                  ).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+              }.padding(18).contentShape(Rectangle())
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
+          }
+        }
+        Label("Hold two fingers on the desktop for controls.", systemImage: "hand.tap").font(
+          .footnote
+        ).foregroundStyle(.secondary)
+      }
+      if !client.status.isEmpty { Text(client.status).foregroundStyle(.secondary) }
+    }.multilineTextAlignment(.center).frame(maxWidth: 460).padding(36)
+      .animation(reduceMotion ? nil : .smooth, value: client.macs)
+  }
+}
+struct PairView: View {
+  @ObservedObject var client: Client
+  let mac: Mac
+  @State private var code = ""
+  @State private var camera = false
+  @Environment(\.dismiss) var dismiss
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Text("Choose Pair iPad in Glass Host on \(mac.name). Scan the code or enter it below.")
+          #if canImport(VisionKit)
+            if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+              if camera {
+                Scanner { value in client.pair(mac, code: value) }.frame(height: 240).clipShape(
+                  .rect(cornerRadius: 16))
+              } else {
+                Button("Scan code", systemImage: "qrcode.viewfinder") { camera = true }
+              }
+            }
+          #endif
+          SecureField("32-character pairing code", text: $code).textInputAutocapitalization(.never)
+            .autocorrectionDisabled().keyboardType(.asciiCapable)
+          Button("Pair and connect") { client.pair(mac, code: code) }.disabled(
+            NetworkPolicy.bootstrap(code) == nil)
+        }
+      }.navigationTitle("Pair with Mac")
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }
+  }
+}
+#if canImport(VisionKit)
+  struct Scanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+    class Coordinator: NSObject, DataScannerViewControllerDelegate {
+      let found: (String) -> Void
+      init(_ found: @escaping (String) -> Void) { self.found = found }
+      func dataScanner(
+        _ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
+        allItems: [RecognizedItem]
+      ) {
+        for case .barcode(let item) in addedItems {
+          guard let value = item.payloadStringValue, value.hasPrefix("glass1:") else { continue }
+          let raw = String(value.dropFirst(7))
+          guard NetworkPolicy.bootstrap(raw) != nil else { continue }
+          dataScanner.stopScanning()
+          found(raw)
+          break
+        }
+      }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(found) }
+    func makeUIViewController(context: UIViewControllerRepresentableContext<Scanner>)
+      -> DataScannerViewController
+    {
+      let scanner = DataScannerViewController(
+        recognizedDataTypes: [.barcode(symbologies: [.qr])], recognizesMultipleItems: false,
+        isHighlightingEnabled: true)
+      scanner.delegate = context.coordinator
+      DispatchQueue.main.async { try? scanner.startScanning() }
+      return scanner
+    }
+    func updateUIViewController(
+      _ uiViewController: DataScannerViewController,
+      context: UIViewControllerRepresentableContext<Scanner>
+    ) {}
+  }
+#endif
+struct Controls: View {
+  @ObservedObject var client: Client
+  @AppStorage("remap") var remap = 0
+  @AppStorage("macStrip") var macStrip = true
+  @AppStorage("pencilMenu") var pencilMenu = true
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Picker("View", selection: $client.mode) {
+            ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+          }.pickerStyle(.segmented)
+          if client.control && !client.context.secure, let name = client.context.application {
+            Button("Menus for " + name, systemImage: "menubar.rectangle") {
+              client.browsingCommands = true
+            }
+          }
+          Button("Type or Scribble", systemImage: "keyboard") {
+            client.menu = false
+            client.keyboardRequest += 1
+          }
+          .disabled(!client.control || client.context.secure)
+          Button("Mark up screen", systemImage: "pencil.tip") {
+            client.markup = client.snapshot?()
+            client.menu = false
+          }
+          if let window = client.display?.window {
+            Label(window.application + " · View only", systemImage: "macwindow")
+          } else if !client.control {
+            Text("View only. Allow remote control and Accessibility on your Mac.").foregroundStyle(
+              .secondary)
+          }
+        } footer: {
+          Text(client.stats)
+        }
+        if let display = client.display {
+          Section("Display") {
+            if display.allowsWindows == true {
+              NavigationLink {
+                WindowPicker(client: client)
+              } label: {
+                Label("Choose a window", systemImage: "macwindow")
+              }
+            }
+            if display.window != nil {
+              Button("Return to desktop", systemImage: "display") {
+                client.select(display.id, client.codec)
+              }
+            } else {
+              Picker(
+                "Screen",
+                selection: Binding(get: { display.id }, set: { client.select($0, client.codec) })
+              ) {
+                ForEach(client.displays) { Text($0.name).tag($0.id) }
+              }
+              Picker(
+                "Codec",
+                selection: Binding(get: { client.codec }, set: { client.select(display.id, $0) })
+              ) {
+                ForEach(Codec.allCases, id: \.self) { Text($0.rawValue) }
+              }
+            }
+          }
+          if client.control {
+            Section {
+              Picker("Finger input", selection: $client.trackpad) {
+                Text("Direct touch").tag(false)
+                Text("Trackpad").tag(true)
+              }.pickerStyle(.segmented)
+              Toggle("Reverse finger scrolling", isOn: $client.invertScroll)
+            } header: {
+              Text("Touch")
+            } footer: {
+              Text(
+                client.trackpad
+                  ? "Slide to move the pointer. Tap to click. Pause then drag to select. Scroll with two fingers. Pinch to zoom."
+                  : "Tap to click, swipe to scroll, or pause then drag. Use two fingers to pan the zoomed desktop."
+              )
+            }
+            Section("Accessories") {
+              Picker("Keyboard", selection: $remap) {
+                Text("Standard").tag(0)
+                Text("Swap Option and Command").tag(1)
+                Text("Swap Control and Command").tag(2)
+              }
+              Toggle("Mac keys above the keyboard", isOn: $macStrip)
+              Toggle("Pencil gestures", isOn: $pencilMenu)
+            }
+          }
+        }
+        Section("Macs") {
+          ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in
+            Button(mac.name, systemImage: "laptopcomputer") { client.choose(mac) }
+          }
+          Button("Disconnect", role: .destructive) { client.disconnect() }
+        }
+      }.navigationTitle(client.target?.name ?? "Glass").navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Done") { client.menu = false } }
+        .navigationDestination(isPresented: $client.browsingCommands) {
+          CommandsView(client: client)
+        }
+    }
+  }
+}

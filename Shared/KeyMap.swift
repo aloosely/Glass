@@ -1,0 +1,66 @@
+public enum KeyMap {
+  // USB HID keyboard page -> macOS virtual key codes. Printable HID
+  // transitions follow the active Mac layout, never the accessory brand.
+  private static let letters = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+  ]
+  private static let other: [Int: Int] = [
+    40: 36, 41: 53, 42: 51, 43: 48, 44: 49, 45: 27, 46: 24, 47: 33, 48: 30, 49: 42, 50: 10, 51: 41,
+    52: 39, 53: 50, 54: 43, 55: 47, 56: 44, 57: 57,
+    73: 114, 74: 115, 75: 116, 76: 117, 77: 119, 78: 121, 79: 124, 80: 123, 81: 125, 82: 126,
+    83: 71,
+    84: 75, 85: 67, 86: 78, 87: 69, 88: 76, 89: 83, 90: 84, 91: 85, 92: 86, 93: 87, 94: 88, 95: 89,
+    96: 91, 97: 92, 98: 82, 99: 65,
+    224: 59, 225: 56, 226: 58, 227: 55, 228: 62, 229: 60, 230: 61, 231: 54,
+  ]
+  public static func mac(_ hid: Int, remap: Int = 0) -> Int? {
+    switch hid {
+    case 4...29: return letters[hid - 4]
+    case 30...39: return [18, 19, 20, 21, 23, 22, 26, 28, 25, 29][hid - 30]
+    case 58...69: return [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][hid - 58]
+    case 224...231 where remap != 0:
+      let base = hid < 228 ? 224 : 228
+      let swap = remap == 1 ? 2 : 0
+      if hid - base == swap { return other[base + 3] }
+      if hid - base == 3 { return other[base + swap] }
+      return other[hid]
+    default: return other[hid]
+    }
+  }
+}
+
+// Preserve the key-down mapping through release even if preferences change.
+// The app supplies repeat timing for navigation, deletion and typing only.
+public struct KeyboardState {
+  private var down: [Int: Int] = [:]
+  public private(set) var repeating: Int?
+  public init() {}
+
+  public static func isModifier(_ hid: Int) -> Bool { (224...231).contains(hid) }
+
+  public mutating func press(_ hid: Int, remap: Int) -> Int? {
+    guard down[hid] == nil, let code = KeyMap.mac(hid, remap: remap) else { return nil }
+    down[hid] = code
+    let shortcut = down.values.contains { [54, 55, 58, 59, 61, 62].contains($0) }
+    if shortcut {
+      repeating = nil
+    } else if !Self.isModifier(hid) {
+      switch hid {
+      case 4...39, 42, 44...56, 74...82, 89...99: repeating = code
+      default: repeating = nil
+      }
+    }
+    return code
+  }
+
+  public mutating func release(_ hid: Int) -> Int? {
+    guard let code = down.removeValue(forKey: hid) else { return nil }
+    if repeating == code { repeating = nil }
+    return code
+  }
+
+  public mutating func reset() {
+    down.removeAll()
+    repeating = nil
+  }
+}

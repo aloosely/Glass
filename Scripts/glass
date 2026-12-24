@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+derived="$PWD/.build/Xcode"
+build() {
+    xcodebuild -project Glass.xcodeproj -scheme "$1" -derivedDataPath "$derived" -destination "$2" -configuration Debug "${@:3}"
+}
+simulator() {
+    if [[ -z "${SIM_ID:-}" ]]; then
+        SIM_ID=$(xcrun simctl list devices available | awk -F '[()]' '/Glass 11 /{print $2; exit}')
+        if [[ -z "$SIM_ID" ]]; then
+            SIM_ID=$(xcrun simctl create 'Glass 11' com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+        fi
+    fi
+    xcrun simctl bootstatus "$SIM_ID" -b
+}
+case "${1:-check}" in
+    generate) xcodegen generate ;;
+    check)
+        swift test
+        build "Glass Host" "platform=macOS" CODE_SIGNING_ALLOWED=NO build
+        build Glass 'generic/platform=iOS Simulator' build ;;
+    window-test)
+        build 'Glass Host' 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO build
+        products="$derived/Build/Products/Debug"
+        xcrun swiftc -swift-version 5 -parse-as-library -I "$products" "$products/GlassCore.o" Host/Capture.swift Scripts/WindowProbe.swift -o .build/WindowProbe
+        .build/WindowProbe ;;
+    test) simulator; build Glass "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO test ;;
+    sim)
+        simulator
+        build Glass "platform=iOS Simulator,id=$SIM_ID" build
+        xcrun simctl install "$SIM_ID" "$derived/Build/Products/Debug-iphonesimulator/Glass.app"
+        xcrun simctl launch --terminate-running-process "$SIM_ID" com.brianchen.glass.pad ;;
+    host)
+        build "Glass Host" "platform=macOS" DEVELOPMENT_TEAM="${TEAM:?Set TEAM to your Apple development team}" CODE_SIGN_IDENTITY='Apple Development' build
+        mkdir -p "$HOME/Applications"
+        dest="$HOME/Applications/Glass Host.app"
+        if [[ -e "$dest" && $(defaults read "$dest/Contents/Info" CFBundleIdentifier) != com.brianchen.glass.host ]]; then exit 1; fi
+        if pgrep -x "Glass Host" >/dev/null; then echo 'Quit Glass Host first.'; exit 1; fi
+        ditto "$derived/Build/Products/Debug/Glass Host.app" "$dest"
+        codesign --verify --strict "$dest"
+        open "$dest" ;;
+    ipad)
+        build Glass "platform=iOS,id=${DEVICE:?Set DEVICE to your iPad identifier}" DEVELOPMENT_TEAM="${TEAM:?Set TEAM to your Apple development team}" -allowProvisioningUpdates build
+        xcrun devicectl device install app --device "$DEVICE" "$derived/Build/Products/Debug-iphoneos/Glass.app"
+        xcrun devicectl device process launch --device "$DEVICE" com.brianchen.glass.pad ;;
+    *) echo 'Use generate, check, window-test, test, sim, host or ipad'; exit 2 ;;
+esac

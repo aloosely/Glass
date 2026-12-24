@@ -1,0 +1,140 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+private func check(_ status: OSStatus) throws {
+  if status != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+}
+
+public final class Encoder {
+  private let session: VTCompressionSession
+  public init(width: Int, height: Int, codec: Codec, bitrate: Int) throws {
+    let spec: [CFString: Any] = [
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
+      kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+    ]
+    var value: VTCompressionSession?
+    try check(
+      VTCompressionSessionCreate(
+        allocator: nil, width: Int32(width), height: Int32(height),
+        codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC,
+        encoderSpecification: spec as CFDictionary, imageBufferAttributes: nil,
+        compressedDataAllocator: nil,
+        outputCallback: nil, refcon: nil, compressionSessionOut: &value))
+    guard let value else { throw Packet.Failure.invalid }
+    session = value
+    let properties: [CFString: Any] = [
+      kVTCompressionPropertyKey_RealTime: true,
+      kVTCompressionPropertyKey_AllowFrameReordering: false,
+      kVTCompressionPropertyKey_ExpectedFrameRate: 60,
+      kVTCompressionPropertyKey_MaxKeyFrameInterval: 60,
+      kVTCompressionPropertyKey_AverageBitRate: bitrate,
+    ]
+    try check(VTSessionSetProperties(value, propertyDictionary: properties as CFDictionary))
+    try check(VTCompressionSessionPrepareToEncodeFrames(value))
+  }
+  deinit { VTCompressionSessionInvalidate(session) }
+  public func encode(
+    _ image: CVPixelBuffer, stream: UUID, number: UInt64, time: CMTime,
+    output: @escaping (VideoFrame?) -> Void
+  ) throws {
+    try check(
+      VTCompressionSessionEncodeFrame(
+        session, imageBuffer: image, presentationTimeStamp: time,
+        duration: CMTime(value: 1, timescale: 60), frameProperties: nil, infoFlagsOut: nil
+      ) { status, _, sample in
+        guard status == noErr, let sample, let format = sample.formatDescription,
+          let buffer = sample.dataBuffer
+        else {
+          output(nil)
+          return
+        }
+        var bytes = Data(count: buffer.dataLength)
+        let result = bytes.withUnsafeMutableBytes { ptr in
+          CMBlockBufferCopyDataBytes(
+            buffer, atOffset: 0, dataLength: ptr.count, destination: ptr.baseAddress!)
+        }
+        guard result == 0 else {
+          output(nil)
+          return
+        }
+        output(VideoFrame(stream, number, Array(format.parameterSets), bytes))
+      })
+  }
+}
+
+public final class Decoder {
+  private var session: VTDecompressionSession?
+  private var description: CMVideoFormatDescription?
+  private var sets: [Data] = []
+  private let codec: Codec
+  private let size: CGSize
+  public init(_ codec: Codec, width: Int, height: Int) {
+    self.codec = codec
+    size = CGSize(width: width, height: height)
+  }
+  deinit { if let session { VTDecompressionSessionInvalidate(session) } }
+  // Decode synchronously on a serial worker. The peer cannot advance more than
+  // three access units past the last decoded acknowledgement.
+  public func decode(_ frame: VideoFrame, output: @escaping (CVPixelBuffer?) -> Void) throws {
+    if frame.sets != sets {
+      guard frame.sets.count == (codec == .h264 ? 2 : 3) else { throw Packet.Failure.invalid }
+      let d =
+        try codec == .h264
+        ? CMVideoFormatDescription(h264ParameterSets: frame.sets)
+        : CMVideoFormatDescription(hevcParameterSets: frame.sets)
+      guard Int(d.dimensions.width) == Int(size.width), Int(d.dimensions.height) == Int(size.height)
+      else { throw Packet.Failure.invalid }
+      var next: VTDecompressionSession?
+      let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferMetalCompatibilityKey: true,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+      ]
+      var spec: [CFString: Any] = [:]
+      #if os(macOS)
+        spec[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder] = true
+      #endif
+      try check(
+        VTDecompressionSessionCreate(
+          allocator: nil, formatDescription: d, decoderSpecification: spec as CFDictionary,
+          imageBufferAttributes: attrs as CFDictionary, outputCallback: nil,
+          decompressionSessionOut: &next))
+      if let session { VTDecompressionSessionInvalidate(session) }
+      session = next
+      description = d
+      sets = frame.sets
+    }
+    guard let description, let session else { throw Packet.Failure.invalid }
+    let n = frame.bytes.count
+    var block: CMBlockBuffer?
+    try check(
+      CMBlockBufferCreateWithMemoryBlock(
+        allocator: nil, memoryBlock: nil, blockLength: n, blockAllocator: nil,
+        customBlockSource: nil, offsetToData: 0, dataLength: n, flags: 0, blockBufferOut: &block))
+    guard let block else { throw Packet.Failure.invalid }
+    try frame.bytes.withUnsafeBytes { ptr in
+      try check(
+        CMBlockBufferReplaceDataBytes(
+          with: ptr.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: n))
+    }
+    var timing = CMSampleTimingInfo(
+      duration: CMTime(value: 1, timescale: 60),
+      presentationTimeStamp: CMTime(value: Int64(truncatingIfNeeded: frame.number), timescale: 60),
+      decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    var length = n
+    try check(
+      CMSampleBufferCreateReady(
+        allocator: nil, dataBuffer: block, formatDescription: description, sampleCount: 1,
+        sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+        sampleSizeArray: &length, sampleBufferOut: &sample))
+    guard let sample else { throw Packet.Failure.invalid }
+    try check(
+      VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil)
+      { status, _, image, _, _ in
+        output(status == noErr ? image : nil)
+      })
+  }
+}

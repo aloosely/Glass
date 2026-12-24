@@ -1,0 +1,115 @@
+import ApplicationServices
+import Foundation
+import GlassCore
+
+final class InputRouter {
+  let ax = Accessibility()
+  private var held = Set<CGKeyCode>()
+  private var button: Bool?
+  private var last = CGPoint.zero
+  private let source = CGEventSource(stateID: .privateState)
+  private var flags: CGEventFlags {
+    var f: CGEventFlags = []
+    for code in held {
+      switch code {
+      case 55, 54: f.insert(.maskCommand)
+      case 56, 60: f.insert(.maskShift)
+      case 58, 61: f.insert(.maskAlternate)
+      case 59, 62: f.insert(.maskControl)
+      default: break
+      }
+    }
+    return f
+  }
+  private func post(_ e: CGEvent?) {
+    e?.flags = flags
+    e?.post(tap: .cghidEventTap)
+  }
+  func apply(_ input: Input, screen: CGRect) {
+    guard AXIsProcessTrusted() else {
+      release()
+      return
+    }
+    switch input {
+    case .pointer(let p, let phase, let right, let count):
+      guard screen.contains(p) else {
+        release()
+        return
+      }
+      last = p
+      let type: CGEventType
+      switch phase {
+      case .move:
+        type = button.map { $0 ? CGEventType.rightMouseDragged : .leftMouseDragged } ?? .mouseMoved
+      case .down:
+        guard button == nil else {
+          release()
+          return
+        }
+        button = right
+        type = right ? .rightMouseDown : .leftMouseDown
+      case .up:
+        guard button == right else {
+          release()
+          return
+        }
+        button = nil
+        type = right ? .rightMouseUp : .leftMouseUp
+      }
+      let e = CGEvent(
+        mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
+        mouseButton: (button ?? right) ? .right : .left)
+      e?.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(count, 3))))
+      post(e)
+    case .scroll(let p, let dx, let dy):
+      guard screen.contains(p), abs(dx) < 10000, abs(dy) < 10000 else { return }
+      let e = CGEvent(
+        scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(dy.rounded()),
+        wheel2: Int32(dx.rounded()), wheel3: 0)
+      e?.location = p
+      post(e)
+    case .key(let code, let down):
+      guard (0...126).contains(code) else { return }
+      let k = CGKeyCode(code)
+      if down { held.insert(k) } else if held.remove(k) == nil { return }
+      post(CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: down))
+    case .repeatKey(let code):
+      guard (0...126).contains(code), held.contains(CGKeyCode(code)),
+        flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty
+      else { return }
+      let repeatEvent = CGEvent(
+        keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true)
+      repeatEvent?.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+      post(repeatEvent)
+    case .text(let text, let token):
+      guard !text.isEmpty, text.utf16.count <= 4096, ax.snapshot(screen).field == token else {
+        return
+      }
+      for ch in text {
+        let units = Array(String(ch).utf16)
+        guard units.count <= 20 else { continue }
+        for down in [true, false] {
+          let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+          e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+          e?.flags = []
+          e?.post(tap: .cghidEventTap)
+        }
+      }
+    case .window(let action, let token): ax.perform(action, token: token, screen: screen)
+    case .release: release()
+    }
+  }
+  func release() {
+    if let right = button {
+      button = nil
+      post(
+        CGEvent(
+          mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
+          mouseCursorPosition: last, mouseButton: right ? .right : .left))
+    }
+    for k in Array(held) {
+      held.remove(k)
+      post(CGEvent(keyboardEventSource: source, virtualKey: k, keyDown: false))
+    }
+  }
+}
