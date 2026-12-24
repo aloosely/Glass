@@ -19,18 +19,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     case window(SCWindow)
   }
   init(
-    id: UUID, source: Source, width: Int, height: Int, codec: Codec, rate: Int,
+    id: UUID, source: Source, width: Int, height: Int, codec: Codec, rate: Int, fps: Int = 60,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
     self.id = id
     self.output = output
-    encoder = try Encoder(width: width, height: height, codec: codec, bitrate: rate)
+    encoder = try Encoder(width: width, height: height, codec: codec, bitrate: rate, fps: fps)
     super.init()
     let c = SCStreamConfiguration()
     c.width = width
     c.height = height
     c.queueDepth = 3
-    c.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    c.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
     c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     c.showsCursor = false
     c.capturesAudio = false

@@ -9,7 +9,10 @@ private func check(_ status: OSStatus) throws {
 
 public final class Encoder {
   private let session: VTCompressionSession
-  public init(width: Int, height: Int, codec: Codec, bitrate: Int) throws {
+  private let frameRate: Int32
+  public init(width: Int, height: Int, codec: Codec, bitrate: Int, fps: Int = 60) throws {
+    guard fps == 30 || fps == 60 else { throw Packet.Failure.invalid }
+    frameRate = Int32(fps)
     let spec: [CFString: Any] = [
       kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
       kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
@@ -27,8 +30,8 @@ public final class Encoder {
     let properties: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: true,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
-      kVTCompressionPropertyKey_ExpectedFrameRate: 60,
-      kVTCompressionPropertyKey_MaxKeyFrameInterval: 60,
+      kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+      kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
       kVTCompressionPropertyKey_AverageBitRate: bitrate,
     ]
     try check(VTSessionSetProperties(value, propertyDictionary: properties as CFDictionary))
@@ -42,7 +45,7 @@ public final class Encoder {
     try check(
       VTCompressionSessionEncodeFrame(
         session, imageBuffer: image, presentationTimeStamp: time,
-        duration: CMTime(value: 1, timescale: 60), frameProperties: nil, infoFlagsOut: nil
+        duration: CMTime(value: 1, timescale: frameRate), frameProperties: nil, infoFlagsOut: nil
       ) { status, _, sample in
         guard status == noErr, let sample, let format = sample.formatDescription,
           let buffer = sample.dataBuffer

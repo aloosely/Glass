@@ -17,12 +17,23 @@ final class Client: ObservableObject {
   @Published var target: Mac?
   @Published var pairing: Mac?
   @Published var status = ""
-  @Published var nearby = !UserDefaults.standard.bool(forKey: "lan") {
+  @Published var route =
+    Route(rawValue: UserDefaults.standard.string(forKey: "route") ?? "")
+    ?? (UserDefaults.standard.bool(forKey: "lan") ? .lan : .automatic)
+  {
     didSet {
-      UserDefaults.standard.set(!nearby, forKey: "lan")
+      UserDefaults.standard.set(route.rawValue, forKey: "route")
+      macs.removeAll()
       browse()
     }
   }
+  @Published var applications: [MacAppChoice]?
+  @Published var transferStatus = ""
+  @Published private(set) var transferring = false
+  private var appRequest: UUID?
+  private var transferRequest: UUID?
+  private var reading = false
+  private var rendered = FrameCounter()
   @Published var display: Display?
   @Published var displays: [Display] = []
   @Published var windows: [WindowOption]?
@@ -36,6 +47,7 @@ final class Client: ObservableObject {
       if !menu {
         browsingCommands = false
         clearCommands()
+        clearSessionActions()
       }
     }
   }
@@ -110,8 +122,7 @@ final class Client: ObservableObject {
     browser?.cancel()
     macs = []
     let params = NWParameters.tcp
-    params.includePeerToPeer = nearby
-    params.prohibitedInterfaceTypes = [.cellular]
+    route.apply(to: params)
     let b = NWBrowser(for: .bonjour(type: NetworkPolicy.service, domain: "local."), using: params)
     browser = b
     b.browseResultsChangedHandler = { [weak self, weak b] results, _ in
@@ -165,8 +176,9 @@ final class Client: ObservableObject {
     status = attempts == 0 ? "Connecting…" : "Reconnecting…"
     heartbeat = now
     let replacement = pair ? NetworkPolicy.key() : nil
-    let l = GlassCore.Link(
-      NWConnection(to: mac.endpoint, using: NetworkPolicy.parameters(secret, nearby: nearby)))
+    let params = NetworkPolicy.parameters(secret)
+    route.apply(to: params)
+    let l = GlassCore.Link(NWConnection(to: mac.endpoint, using: params))
     link = l
     l.ready = { [weak self, weak l] in
       guard let self, self.link === l else { return }
@@ -245,6 +257,25 @@ final class Client: ObservableObject {
       decoder = Decoder(codec, width: w, height: h)
       status = "Receiving desktop…"
       lastReport = now
+    case .message(.apps(let id, let ticket, let choices)):
+      guard stream == id, menu, appRequest == ticket, control else { return }
+      applications = choices
+    case .message(.transferred(let id, let ticket, let ok, let value)):
+      guard stream == id, transferRequest == ticket, menu, control, display?.textSharing == true
+      else { return }
+      transferring = false
+      transferRequest = nil
+      transferStatus = "Transfer unavailable. Check the Mac window and copied text."
+      guard ok, !context.secure else { return }
+      if reading {
+        guard let value, TextTransfer.allowed(value) else { return }
+        UIPasteboard.general.setItems(
+          [["public.utf8-plain-text": value]],
+          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        transferStatus = "Copied to this iPad for two minutes."
+      } else if value == nil {
+        transferStatus = "Copied to the Mac."
+      }
     case .message(.windows(let id, let request, let options)):
       guard stream == id, request == windowRequest, menu else { return }
       windows = options
@@ -272,9 +303,10 @@ final class Client: ObservableObject {
       if now - lastReport >= 1 {
         let mbps = String(
           format: "%.1f", Double(receivedBytes) * 8 / (now - lastReport) / 1_000_000)
+        let fps = rendered.report(seconds: now - lastReport)
         receivedBytes = 0
         stats =
-          "\(link?.path ?? "")  ·  \(dimensions)  ·  \(Int((Double(count)/(now-lastReport)).rounded())) decoded fps  ·  \(mbps) Mbps"
+          "\(link?.path ?? "")  ·  \(dimensions)  ·  \(Int((Double(count)/(now-lastReport)).rounded())) decoded fps  ·  \(fps) rendered fps  ·  \(mbps) Mbps"
         count = 0
         lastReport = now
       }
@@ -332,7 +364,9 @@ final class Client: ObservableObject {
     }
   }
   func didDraw(_ id: UUID, _ n: UInt64) {
-    guard stream == id, !presented else { return }
+    guard stream == id else { return }
+    rendered.rendered(n)
+    guard !presented else { return }
     presented = true
     attempts = 0
     link?.send(.ack(id, n))
@@ -372,6 +406,86 @@ final class Client: ObservableObject {
       self.commandRequest = nil
       self.commandResult = .unavailable
     }
+  }
+  private var canAct: Bool {
+    menu && control && presented && !context.secure && stamp > 0 && now - heartbeat < 0.75
+  }
+  func clearSessionActions() {
+    applications = nil
+    appRequest = nil
+    transferRequest = nil
+    transferStatus = ""
+    transferring = false
+  }
+  func loadApps() {
+    guard let stream, canAct else {
+      applications = []
+      return
+    }
+    let ticket = UUID()
+    applications = nil
+    appRequest = ticket
+    link?.send(.listApps(stream, stamp, ticket))
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+      guard let self, self.appRequest == ticket, self.applications == nil else { return }
+      self.appRequest = nil
+      self.applications = []
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 26) { [weak self] in
+      guard let self, self.appRequest == ticket else { return }
+      self.appRequest = nil
+      self.applications = []
+    }
+  }
+  func activate(_ app: MacAppChoice) {
+    guard let stream, canAct, applications?.contains(app) == true else { return }
+    link?.send(.activate(stream, stamp, app.id))
+    menu = false
+  }
+  func shortcut(_ action: MacShortcut, window: UUID) {
+    guard let stream, canAct, context.window == window else { return }
+    link?.send(.shortcut(stream, stamp, window, action))
+    menu = false
+  }
+  func transfer(_ text: String?, session: UUID) {
+    guard let stream, stream == session, canAct, display?.textSharing == true,
+      !transferring, context.window != nil
+    else { return }
+    if let text, !TextTransfer.allowed(text) {
+      transferStatus = "Use plain text up to 8 KB."
+      return
+    }
+    let request = UUID()
+    transferRequest = request
+    reading = text == nil
+    transferring = true
+    transferStatus = "Transferring…"
+    link?.send(.transfer(stream, stamp, request, text))
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+      guard let self, self.transferRequest == request else { return }
+      self.transferRequest = nil
+      self.transferring = false
+      self.transferStatus = "No confirmation. Check the destination."
+    }
+  }
+  func profile(_ profile: StreamProfile) {
+    guard let stream, presented, let current = display?.profile, profile != current else { return }
+    release()
+    reset()
+    started = now
+    status = "Changing quality…"
+    link?.send(.profile(stream, profile))
+  }
+  func reveal() {
+    guard let stream, presented, let window = display?.window, display?.canReveal == true,
+      stamp > 0, now - heartbeat < 0.75
+    else { return }
+    let t = stamp
+    expectedWindow = nil
+    reset()
+    started = now
+    status = "Returning to the desktop…"
+    link?.send(.reveal(stream, t, window.id))
   }
   func clearWindows() {
     windowRequest = nil
@@ -423,6 +537,7 @@ final class Client: ObservableObject {
     stamp = 0
     first = nil
     lastFrame = 0
+    rendered = FrameCounter()
     receivedBytes = 0
     count = 0
     mode = .fit

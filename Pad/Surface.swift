@@ -150,6 +150,11 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
       mode = client.mode
       resetMap()
     }
+    if mode == .focus, touch == nil, !pinching, editing == nil, client.context.frame != focusedFrame
+    {
+      resetMap()
+      if trackpad { showCursor() }
+    }
     if windowToken != client.context.window {
       panel?.removeFromSuperview()
       panel = nil
@@ -191,8 +196,10 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     }
     layoutEditor()
   }
+  private var focusedFrame: CGRect?
   private func resetMap() {
     guard !bounds.isEmpty else { return }
+    focusedFrame = client.context.frame
     map = Mapping(
       screen: screen, viewport: bounds, mode: mode,
       focus: client.context.frame?.insetBy(dx: -12, dy: -12))
@@ -278,10 +285,33 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
     g.setTranslation(.zero, in: self)
     if let p = map?.remote(g.location(in: self)) { client.send(.scroll(p, delta.x, delta.y)) }
   }
-  private func pencilAction(_ action: UIPencilPreferredAction) {
+  private func pencilAction(_ action: UIPencilPreferredAction, key: String) {
     guard live, action != .ignore, action != .runSystemShortcut,
       UserDefaults.standard.object(forKey: "pencilMenu") as? Bool != false
     else { return }
+    let custom = PencilAction(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .system
+    switch custom {
+    case .none: return
+    case .menu:
+      client.showMenu()
+      return
+    case .markup:
+      client.release()
+      client.markup = renderer.freeze()
+      return
+    case .fit:
+      client.release()
+      fit()
+      return
+    case .zoom:
+      let center = CGPoint(x: bounds.midX, y: bounds.midY)
+      let target = pointer.isHidden ? center : pointer.center
+      client.release()
+      map?.zoom(2.5, from: target, to: center)
+      if trackpad { showCursor() }
+      return
+    case .system: break
+    }
     if action == .showContextualPalette {
       client.showMenu()
     } else if action == .switchPrevious || action == .switchEraser || action == .showColorPalette
@@ -294,11 +324,13 @@ final class Surface: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDel
   func pencilInteraction(
     _ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
   ) {
-    if squeeze.phase == .ended { pencilAction(UIPencilInteraction.preferredSqueezeAction) }
+    if squeeze.phase == .ended {
+      pencilAction(UIPencilInteraction.preferredSqueezeAction, key: "squeeze")
+    }
   }
   func pencilInteraction(
     _ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap
-  ) { pencilAction(UIPencilInteraction.preferredTapAction) }
+  ) { pencilAction(UIPencilInteraction.preferredTapAction, key: "doubleTap") }
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     guard live, let t = touches.first, t.view === self else { return }
     if let panel {

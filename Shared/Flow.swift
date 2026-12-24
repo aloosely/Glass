@@ -24,8 +24,8 @@ public struct Quality {
   private var slow = 0
   private var fast = 0
   private let baseline: Int
-  public init(constrained: Bool) {
-    baseline = constrained ? 1 : 0
+  public init(constrained: Bool, profile: StreamProfile = .automatic) {
+    baseline = max(profile.minimumLevel, constrained ? 1 : 0)
     level = baseline
   }
   public var width: Int { [2420, 1920, 1440, 1080][level] }

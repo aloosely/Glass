@@ -12,10 +12,13 @@ final class Host: ObservableObject {
   @Published var paused = false
   @Published var recording = CGPreflightScreenCaptureAccess()
   @Published var accessibility = AXIsProcessTrusted()
+  @Published var shareText = false {
+    didSet { if sharing, oldValue != shareText { restart() } }
+  }
   @Published var control = UserDefaults.standard.bool(forKey: "control") {
     didSet {
       UserDefaults.standard.set(control, forKey: "control")
-      if sharing { restart() }
+      if !control && shareText { shareText = false } else if sharing { restart() }
     }
   }
   @Published var allowWindows = UserDefaults.standard.bool(forKey: "allowWindows") {
@@ -46,6 +49,8 @@ final class Host: ObservableObject {
   private var link: Link?
   private var capture: Capture?
   private var gate = StreamGuard()
+  private var applications = ApplicationList<NSRunningApplication>()
+  private var profile: StreamProfile = .automatic
   private var quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
   private var codec: Codec = .h264
   private var ticks = [Double]()
@@ -254,6 +259,8 @@ final class Host: ObservableObject {
       status = "Sharing with iPad"
       lastEcho = now
       codec = .h264
+      profile = .automatic
+      quality = Quality(constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30)
       restart()
       return
     }
@@ -267,6 +274,60 @@ final class Host: ObservableObject {
       guard gate.id == id else { return }
       gate.confirm(id)
       capture?.ack(n)
+    case .profile(let id, let next):
+      guard gate.id == id, gate.presented, profile != next else { return }
+      profile = next
+      quality = Quality(
+        constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30, profile: next)
+      restart()
+    case .listApps(let id, let t, let ticket):
+      guard permitted(id, t) else { return }
+      let entries = NSWorkspace.shared.runningApplications.compactMap {
+        app -> (String, NSRunningApplication)? in
+        guard app.activationPolicy == .regular, !app.isTerminated, let name = app.localizedName
+        else { return nil }
+        return (name, app)
+      }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+      link?.send(.apps(id, ticket, applications.list(entries, stream: id, now: now)))
+    case .activate(let id, let t, let choice):
+      guard permitted(id, t), let app = applications.select(choice, stream: id, now: now),
+        !app.isTerminated, app.activationPolicy == .regular
+      else { return }
+      appMenus.invalidate()
+      input.release()
+      _ = app.activate(options: [])
+    case .shortcut(let id, let t, let window, let shortcut):
+      guard permitted(id, t), let screen = current else { return }
+      let context = input.ax.snapshot(screen.bounds)
+      guard context.window == window, !context.secure, permitted(id, t) else { return }
+      appMenus.invalidate()
+      input.release()
+      for key in shortcut.keys { input.apply(.key(key, true), screen: screen.bounds) }
+      for key in shortcut.keys.reversed() { input.apply(.key(key, false), screen: screen.bounds) }
+    case .transfer(let id, let t, let ticket, let incoming):
+      let result = transfer(id, t, incoming)
+      if gate.id == id { link?.send(.transferred(id, ticket, result.0, result.1)) }
+    case .reveal(let id, let t, let choice):
+      guard gate.id == id, let target = source, target.choice.id == choice else { return }
+      Task { @MainActor [weak self] in
+        let content = try? await SCShareableContent.excludingDesktopWindows(
+          true, onScreenWindowsOnly: true)
+        guard let self, self.gate.id == id else { return }
+        func valid() -> Bool {
+          self.sharing && self.allowWindows && self.control && self.sessionUnlocked
+            && self.gate.allows(id, stamp: t, now: self.now) && AXIsProcessTrusted()
+        }
+        guard valid(), let item = content?.windows.first(where: target.matches),
+          item.isOnScreen, self.current?.bounds.intersects(item.frame) == true,
+          let title = item.title, String(title.prefix(140)) == target.choice.title,
+          self.input.ax.raise(owner: target.owner, title: title, frame: item.frame, valid: valid)
+        else {
+          self.end("Couldn’t identify that window. Select the Mac to return to desktop.")
+          return
+        }
+        self.source = nil
+        self.restart()
+      }
     case .requestMenu(let id, let t, let request, let action):
       func respond(_ response: MenuResponse) {
         guard self.sharing, self.gate.id == id else { return }
@@ -356,6 +417,31 @@ final class Host: ObservableObject {
     default: link?.close()
     }
   }
+  private func permitted(_ id: UUID, _ stamp: Double) -> Bool {
+    canControl && gate.allows(id, stamp: stamp, now: now) && AXIsProcessTrusted()
+      && current?.bounds == CGDisplayBounds(selected)
+  }
+
+  private func transfer(_ id: UUID, _ t: Double, _ incoming: String?) -> (Bool, String?) {
+    guard shareText, permitted(id, t), let screen = current else { return (false, nil) }
+    let context = input.ax.snapshot(screen.bounds)
+    guard context.window != nil, !context.secure, permitted(id, t) else { return (false, nil) }
+    let board = NSPasteboard.general
+    if let incoming {
+      guard TextTransfer.allowed(incoming) else { return (false, nil) }
+      board.clearContents()
+      return (board.setString(incoming, forType: .string), nil)
+    }
+    let revision = board.changeCount
+    let excluded = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]
+    guard let types = board.types, types.contains(.string),
+      !types.contains(where: { excluded.contains($0.rawValue) }),
+      let value = board.string(forType: .string), revision == board.changeCount,
+      TextTransfer.allowed(value), permitted(id, t)
+    else { return (false, nil) }
+    return (true, value)
+  }
+
   private func heartbeat() {
     if !sessionUnlocked {
       if !locked { lock() }
@@ -420,6 +506,10 @@ final class Host: ObservableObject {
         }
         var announced = screen
         announced.allowsWindows = allowWindows
+        announced.profile = profile
+        announced.textSharing = shareText && canControl
+        announced.canReveal =
+          source != nil && control && accessibility && source?.choice.title.isEmpty == false
         let w: Int
         let h: Int
         let captureSource: Capture.Source
@@ -442,7 +532,8 @@ final class Host: ObservableObject {
           h = 2 * Int((Double(w) * screen.bounds.height / screen.bounds.width / 2).rounded())
         }
         let capture = try Capture(
-          id: id, source: captureSource, width: w, height: h, codec: codec, rate: quality.rate
+          id: id, source: captureSource, width: w, height: h, codec: codec, rate: quality.rate,
+          fps: profile.frameRate
         ) { [weak self] frame in
           DispatchQueue.main.async {
             guard let self, self.gate.id == id else { return }
@@ -467,6 +558,7 @@ final class Host: ObservableObject {
   }
   private func resetStream() {
     gate = StreamGuard()
+    applications = ApplicationList()
     catalog = WindowCatalog()
     listingWindows = false
     input.release()
@@ -479,6 +571,7 @@ final class Host: ObservableObject {
   private func cleanup() {
     link = nil
     sharing = false
+    shareText = false
     recovery = VideoRecovery()
     source = nil
     ticks.removeAll()

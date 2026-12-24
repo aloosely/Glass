@@ -71,7 +71,9 @@ struct Chooser: View {
     }
     .overlay(alignment: .topTrailing) {
       Menu {
-        Toggle("Include nearby peer-to-peer Wi-Fi", isOn: $client.nearby)
+        Picker("Connection", selection: $client.route) {
+          ForEach(Route.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
         Button("Refresh", systemImage: "arrow.clockwise") { client.browse() }
         ForEach(client.remembered.keys.sorted(), id: \.self) { id in
           Button("Forget \(client.remembered[id] ?? id)", role: .destructive) { client.forget(id) }
@@ -97,6 +99,9 @@ struct Chooser: View {
           HStack {
             ProgressView().controlSize(.small)
             Text("Looking for Macs").font(.headline)
+          }
+          if client.route != .automatic {
+            Button("Use automatic discovery") { client.route = .automatic }
           }
           Text("Open Glass Host in the Mac menu bar and choose Pair iPad.").foregroundStyle(
             .secondary)
@@ -202,7 +207,6 @@ struct Controls: View {
   @ObservedObject var client: Client
   @AppStorage("remap") var remap = 0
   @AppStorage("macStrip") var macStrip = true
-  @AppStorage("pencilMenu") var pencilMenu = true
   var body: some View {
     NavigationStack {
       Form {
@@ -233,6 +237,7 @@ struct Controls: View {
         } footer: {
           Text(client.stats)
         }
+        WorkspaceActions(client: client)
         if let display = client.display {
           Section("Display") {
             if display.allowsWindows == true {
@@ -242,7 +247,25 @@ struct Controls: View {
                 Label("Choose a window", systemImage: "macwindow")
               }
             }
+            if let profile = display.profile {
+              Picker(
+                "Stream quality", selection: Binding(get: { profile }, set: { client.profile($0) })
+              ) {
+                ForEach(StreamProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+              }
+              Text(
+                profile == .economy
+                  ? "Up to 30 fps and 1440 pixels on the long edge for windows."
+                  : "Up to 60 fps. Quality adjusts with the connection."
+              )
+              .font(.footnote).foregroundStyle(.secondary)
+            }
             if display.window != nil {
+              if display.canReveal == true {
+                Button("Bring forward on desktop", systemImage: "macwindow.on.rectangle") {
+                  client.reveal()
+                }
+              }
               Button("Return to desktop", systemImage: "display") {
                 client.select(display.id, client.codec)
               }
@@ -284,9 +307,9 @@ struct Controls: View {
                 Text("Swap Control and Command").tag(2)
               }
               Toggle("Mac keys above the keyboard", isOn: $macStrip)
-              Toggle("Pencil gestures", isOn: $pencilMenu)
             }
           }
+          PencilSettings()
         }
         Section("Macs") {
           ForEach(client.macs.filter { $0.id != client.target?.id }) { mac in

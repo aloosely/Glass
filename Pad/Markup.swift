@@ -8,6 +8,8 @@ struct Markup: View {
   @State private var exported: UIImage?
   @State private var selected = 0
   @State private var previous = 0
+  @State private var confirmDiscard = false
+  @AppStorage("inkPencilOnly") private var pencilOnly = false
   private let tools: [PKTool] = [
     PKInkingTool(.pen, color: .systemRed, width: 4),
     PKInkingTool(.marker, color: .systemYellow, width: 25),
@@ -23,7 +25,7 @@ struct Markup: View {
         let scale = min(geo.size.width / image.size.width, geo.size.height / image.size.height)
         ZStack {
           Image(uiImage: image)
-          Ink(canvas: canvas, tool: tools[selected])
+          Ink(canvas: canvas, tool: tools[selected], pencilOnly: pencilOnly)
         }.frame(width: image.size.width, height: image.size.height)
           .scaleEffect(scale).position(x: geo.size.width / 2, y: geo.size.height / 2)
       }.ignoresSafeArea()
@@ -43,11 +45,27 @@ struct Markup: View {
           Divider().frame(height: 24)
           Button("Undo", systemImage: "arrow.uturn.backward") { canvas.undoManager?.undo() }
             .labelStyle(.iconOnly).frame(width: 44, height: 44)
+          Button("Redo", systemImage: "arrow.uturn.forward") { canvas.undoManager?.redo() }
+            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+          Button {
+            pencilOnly.toggle()
+          } label: {
+            Image(systemName: pencilOnly ? "applepencil" : "hand.draw").frame(width: 44, height: 44)
+          }.accessibilityLabel("Draw with Pencil only").accessibilityValue(
+            pencilOnly ? "On" : "Off")
           Button("Export", systemImage: "square.and.arrow.up") { export() }.labelStyle(.iconOnly)
             .frame(width: 44, height: 44)
-          Button("Done", action: done).bold().padding(.horizontal, 10)
+          Button("Done") {
+            if canvas.drawing.strokes.isEmpty { done() } else { confirmDiscard = true }
+          }.confirmationDialog(
+            "Close this markup? Only exported copies will be kept.", isPresented: $confirmDiscard,
+            titleVisibility: .visible
+          ) {
+            Button("Close markup", role: .destructive, action: done)
+            Button("Keep editing", role: .cancel) {}
+          }.bold().padding(.horizontal, 10)
         }.padding(7)
-      }.scrollBounceBehavior(.basedOnSize).frame(maxWidth: 410).glassEffect().padding()
+      }.scrollBounceBehavior(.basedOnSize).frame(maxWidth: 540).glassEffect().padding()
     }
     .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
       if let exported { Share(image: exported) }
@@ -83,14 +101,18 @@ struct Markup: View {
 private struct Ink: UIViewRepresentable {
   let canvas: PKCanvasView
   let tool: PKTool
+  let pencilOnly: Bool
   func makeUIView(context: Context) -> PKCanvasView {
     canvas.isOpaque = false
     canvas.backgroundColor = .clear
-    canvas.drawingPolicy = .anyInput
+    canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
     canvas.isScrollEnabled = false
     return canvas
   }
-  func updateUIView(_ view: PKCanvasView, context: Context) { view.tool = tool }
+  func updateUIView(_ view: PKCanvasView, context: Context) {
+    view.tool = tool
+    view.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
+  }
 }
 private struct Share: UIViewControllerRepresentable {
   let image: UIImage

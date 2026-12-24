@@ -30,6 +30,9 @@ public struct Display: Codable, Identifiable, Equatable {
   public var bounds: CGRect
   public var allowsWindows: Bool?
   public var window: WindowOption?
+  public var profile: StreamProfile?
+  public var canReveal: Bool?
+  public var textSharing: Bool?
   public init(_ id: UInt32, _ name: String, _ bounds: CGRect) {
     self.id = id
     self.name = name
@@ -59,6 +62,14 @@ public enum Message: Codable {
   case listWindows(UUID, UUID)
   case windows(UUID, UUID, [WindowOption])
   case watchWindow(UUID, UUID)
+  case profile(UUID, StreamProfile)
+  case listApps(UUID, Double, UUID)
+  case apps(UUID, UUID, [MacAppChoice])
+  case activate(UUID, Double, UUID)
+  case reveal(UUID, Double, UUID)
+  case shortcut(UUID, Double, UUID, MacShortcut)
+  case transfer(UUID, Double, UUID, String?)
+  case transferred(UUID, UUID, Bool, String?)
   case context(Context)
   case input(UUID, Double, Input)
   case requestMenu(UUID, Double, UUID, MenuRequest)

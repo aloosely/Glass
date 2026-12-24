@@ -130,3 +130,28 @@ final class Accessibility {
     }
   }
 }
+
+extension Accessibility {
+  // Offer a transition back to the desktop. Never translate input from a
+  // covered single-window video into synthetic mouse coordinates.
+  func raise(owner: pid_t, title: String, frame: CGRect, valid: () -> Bool) -> Bool {
+    guard let process = NSRunningApplication(processIdentifier: owner),
+      !process.isTerminated, process.activationPolicy == .regular, !title.isEmpty
+    else { return false }
+    let app = AXUIElementCreateApplication(owner)
+    AXUIElementSetMessagingTimeout(app, 0.04)
+    guard let windows = app.value(kAXWindowsAttribute) as? [AXUIElement], windows.count <= 60
+    else { return false }
+    var match: AXUIElement?
+    for window in windows {
+      guard valid() else { return false }
+      guard window.rect == frame, window.value(kAXTitleAttribute) as? String == title else {
+        continue
+      }
+      guard match == nil else { return false }
+      match = window
+    }
+    guard let match, valid(), process.activate(options: []), valid() else { return false }
+    return AXUIElementPerformAction(match, kAXRaiseAction as CFString) == .success
+  }
+}

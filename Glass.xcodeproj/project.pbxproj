@@ -17,6 +17,7 @@
 		63E29BD05D7C1943DEA8545D /* GlassUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 695E2DA9A615C93CDB1001A7 /* GlassUITests.swift */; };
 		735A807C2814389D6C84F834 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 382CDD13E60C7409EF531F22 /* Assets.xcassets */; };
 		77BCDADBDA8CBC2668FD50C6 /* CommandsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CC8F94BDCB6B34C08E09CFC /* CommandsView.swift */; };
+		8E76B1D660B0651AF1DC02E0 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F409AFB0D53FE3F2F4937B9D /* Workspace.swift */; };
 		992F29061D03F5027D5F088C /* Markup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1CD6CCE00EE233A415BD8FA /* Markup.swift */; };
 		9A89D9124071165DFC0E4CA4 /* Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB46D9093A0C41C2452F925 /* Host.swift */; };
 		9E02AE0814F3BC0D9D1B1EE8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 840E00ECC6C1C3E712BECC3A /* Assets.xcassets */; };
@@ -62,6 +63,7 @@
 		DF2372A9C939AABFC2B16631 /* Surface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Surface.swift; sourceTree = "<group>"; };
 		E1CD6CCE00EE233A415BD8FA /* Markup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Markup.swift; sourceTree = "<group>"; };
 		E271BA70C145CDA3FFAEE9BF /* Capture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capture.swift; sourceTree = "<group>"; };
+		F409AFB0D53FE3F2F4937B9D /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -149,6 +151,7 @@
 				DF2372A9C939AABFC2B16631 /* Surface.swift */,
 				788B90A8F28A8C25D2160BC7 /* Text.swift */,
 				40708469B57F13DAC868BA7A /* WindowPicker.swift */,
+				F409AFB0D53FE3F2F4937B9D /* Workspace.swift */,
 			);
 			path = Pad;
 			sourceTree = "<group>";
@@ -299,6 +302,7 @@
 				FA050BFF04F8EFEE48469CE7 /* Surface.swift in Sources */,
 				F4DB4D59068E5385DE1F9914 /* Text.swift in Sources */,
 				4644F7DA9B55B8DCE6A2629C /* WindowPicker.swift in Sources */,
+				8E76B1D660B0651AF1DC02E0 /* Workspace.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,7 +399,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -410,7 +414,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -506,7 +510,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -527,7 +531,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

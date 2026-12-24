@@ -69,6 +69,16 @@ struct HostPanel: View {
         )
         .font(.caption).foregroundStyle(.secondary)
       }
+      if host.control {
+        Toggle("Share copied text this session", isOn: $host.shareText).toggleStyle(.switch)
+          .disabled(!host.sharing || !host.accessibility)
+        if host.shareText {
+          Text(
+            "The paired iPad can read or replace plain text on this Mac’s clipboard until disconnect."
+          )
+          .font(.caption).foregroundStyle(.secondary)
+        }
+      }
       Toggle("Allow remote control", isOn: $host.control).toggleStyle(.switch)
       if host.control && !host.accessibility {
         Button("Allow Accessibility…") {
