@@ -38,6 +38,7 @@ struct HostPanel: View {
   }
   @State private var page: Page = .connection
   @State private var confirmForget = false
+  @State private var contentHeight: CGFloat = 250
 
   var body: some View {
     VStack(spacing: 0) {
@@ -54,21 +55,23 @@ struct HostPanel: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
           .padding(.top, 4).padding(.bottom, 16)
-          .toggleStyle(.switch)
-      }.scrollBounceBehavior(.basedOnSize).id(page).transition(.opacity)
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = ceil($0) }
+      }
+      .scrollBounceBehavior(.basedOnSize).id(page).transition(.opacity)
+      .frame(height: min(contentHeight, 478, (NSScreen.main?.visibleFrame.height ?? 780) - 230))
       Divider()
       HStack {
         Button("Refresh access", systemImage: "arrow.clockwise") {
           host.permissions()
           host.restart()
-        }.disabled(host.code != nil)
+        }
         Spacer()
         Button("Quit Glass Host") {
           host.stop()
           NSApplication.shared.terminate(nil)
         }
       }.buttonStyle(.borderless).padding(.horizontal, 18).padding(.vertical, 12)
-    }.frame(width: 376, height: min(606, (NSScreen.main?.visibleFrame.height ?? 780) - 70))
+    }.frame(width: 376)
       .animation(reduced ? nil : .easeOut(duration: 0.15), value: page)
       .onAppear {
         host.permissions()
@@ -188,7 +191,7 @@ struct HostPanel: View {
           Button("Remove extended display", role: .destructive) { host.removeSpace() }
         } else if !host.sharing && host.code == nil && GlassSpace.isSupported() {
           DisclosureGroup("Extended desktop · Experimental") {
-            Toggle("Request 120 Hz", isOn: $host.experimental120)
+            option("Request 120 Hz", isOn: $host.experimental120)
             Button("Create iPad display") { host.createSpace() }
             Text(
               "Adds a display to macOS until you remove it or quit. Uses a private system interface."
@@ -202,14 +205,14 @@ struct HostPanel: View {
 
   @ViewBuilder private var access: some View {
     section("Mac access", icon: "hand.raised") {
-      Toggle("Allow remote control", isOn: $host.control).toggleStyle(.switch)
+      option("Allow remote control", isOn: $host.control)
       if host.control && !host.accessibility {
         Button("Allow Accessibility…") {
           _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
           settings("Accessibility")
         }
       }
-      Toggle("Allow window selection", isOn: $host.allowWindows).toggleStyle(.switch)
+      option("Allow window selection", isOn: $host.allowWindows)
       if host.allowWindows {
         Text(
           "The iPad can list titles and view covered windows. Remote control also allows arranging window pairs."
@@ -221,24 +224,23 @@ struct HostPanel: View {
       section("This session", icon: "ipad") {
         if host.control && host.accessibility {
           if host.allowWindows {
-            Toggle("Share window previews", isOn: $host.sharePreviews)
-              .toggleStyle(.switch)
+            option("Share window previews", isOn: $host.sharePreviews)
             Text("Overview and the pair picker can show covered windows.")
               .font(.caption).foregroundStyle(.secondary)
           }
           DisclosureGroup("Apps the iPad can launch") {
             ForEach(Launchable.allCases) { app in
-              Toggle(app.rawValue, isOn: Binding(
+              option(app.rawValue, isOn: Binding(
                 get: { host.approvedLaunches.contains(app) },
                 set: { enabled in
                   if enabled { host.approvedLaunches.insert(app) }
                   else { host.approvedLaunches.remove(app) }
                 }
-              )).toggleStyle(.switch)
+              ))
             }
           }
         }
-        Toggle("Allow desktop audio", isOn: $host.allowSound).toggleStyle(.switch)
+        option("Allow desktop audio", isOn: $host.allowSound)
         if host.allowSound {
           Text(
             host.soundOn
@@ -247,7 +249,7 @@ struct HostPanel: View {
           )
           .font(.caption).foregroundStyle(.secondary)
         }
-        Toggle("Exchange files", isOn: $host.shareFiles).toggleStyle(.switch)
+        option("Exchange files", isOn: $host.shareFiles)
         if host.shareFiles {
           if host.filesReady {
             TransferPanel(host.exchange)
@@ -256,7 +258,7 @@ struct HostPanel: View {
           }
         }
         if host.control {
-          Toggle("Share copied text", isOn: $host.shareText).toggleStyle(.switch)
+          option("Share copied text", isOn: $host.shareText)
             .disabled(!host.sharing || !host.accessibility)
           if host.shareText {
             Text(
@@ -275,9 +277,9 @@ struct HostPanel: View {
 
   @ViewBuilder private var general: some View {
     section("General", icon: "gearshape") {
-      Toggle("Launch at login", isOn: $host.launchAtLogin)
+      option("Launch at login", isOn: $host.launchAtLogin)
       Divider()
-      Toggle("Allow nearby wireless (AWDL)", isOn: $host.allowNearby)
+      option("Allow nearby wireless (AWDL)", isOn: $host.allowNearby)
       Text("Leave off when both devices are on the same Wi-Fi network.")
         .font(.caption).foregroundStyle(.secondary)
     }
@@ -290,6 +292,12 @@ struct HostPanel: View {
         NSWorkspace.shared.open(SessionLog.directory)
       }.disabled(!FileManager.default.fileExists(atPath: SessionLog.directory.path))
     }
+  }
+
+  private func option(_ title: String, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+      Text(title).frame(maxWidth: .infinity, alignment: .leading)
+    }.toggleStyle(.switch).controlSize(.small).frame(minHeight: 25)
   }
 
   private func section<Content: View>(_ title: String, icon: String,
@@ -323,8 +331,10 @@ private struct PairInvitation: View {
         Image(nsImage: image).interpolation(.none).resizable().frame(width: 156, height: 156)
           .padding(14).background(.white, in: .rect(cornerRadius: 16))
           .privacySensitive().accessibilityLabel("Pairing QR code for Glass on iPad")
+      } else if !revealed {
+        ProgressView().frame(width: 184, height: 184)
       }
-      Text(image == nil ? "Enter this code in Glass on your iPad." : "Scan with Glass on your iPad.")
+      Text(image == nil && revealed ? "Enter this code in Glass on your iPad." : "Scan with Glass on your iPad.")
         .font(.headline)
       TimelineView(.periodic(from: .now, by: 1)) { _ in
         let seconds = remaining()
@@ -332,9 +342,10 @@ private struct PairInvitation: View {
           .monospacedDigit().foregroundStyle(seconds <= 20 ? Color.orange : .secondary)
       }
       if image != nil {
-        Button(revealed ? "Hide code" : "Show code") { revealed.toggle() }.buttonStyle(.borderless)
+        Button(revealed ? "Hide code" : "Show code") { revealed.toggle() }
+          .buttonStyle(.borderless).foregroundStyle(.tint)
       }
-      if revealed || image == nil {
+      if revealed {
         HStack {
           Text(verbatim: grouped).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
           Spacer(minLength: 5)
@@ -347,7 +358,11 @@ private struct PairInvitation: View {
       Text("Pair only your own iPad. It keeps access until you forget it.")
         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
     }.frame(maxWidth: .infinity)
-      .onAppear { if image == nil { image = qr(code) } }
+      .onAppear {
+        if image == nil { image = qr(code) }
+        revealed = image == nil
+      }
+      .onDisappear { revealed = false }
       .task(id: copied) {
         guard copied else { return }
         do { try await Task.sleep(for: .seconds(2)); copied = false } catch {}

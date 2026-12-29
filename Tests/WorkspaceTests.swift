@@ -3,6 +3,65 @@ import XCTest
 @testable import GlassCore
 
 final class WorkspaceTests: XCTestCase {
+  func testRepeatedSwipesAndSwitchBackSurviveChangingWindowOrder() {
+    let windows = (0..<6).map { WorkspaceItem(app: UUID(), name: "Item \($0)", kind: .window) }
+    let pairs = [0, 2, 4].map { WindowPair(left: windows[$0].id, right: windows[$0 + 1].id) }
+    let ring = windows.map { WorkspaceDestination.window($0.id) } + pairs.map(WorkspaceDestination.pair)
+    var history = WorkspaceHistory()
+    history.update(windows.confirmingFocus(windows[0].id))
+    for pair in pairs {
+      history.update(windows.confirmingFocus(pair.left), confirmed: .pair(pair))
+    }
+    var index = ring.count - 1
+    for hz in [60, 90, 120] {
+      for n in 0..<1000 {
+        // Keep moving in one direction across several wraps of the list.
+        let forward = (n / 23).isMultiple(of: 2)
+        let next = (index + (forward ? 1 : ring.count - 1)) % ring.count
+        let old = ring[index], expected = ring[next]
+        XCTAssertEqual(history.current, old)
+        XCTAssertEqual(history.neighbor(forward: forward), expected)
+        let split = n % windows.count
+        let listing = Array(windows[split...]) + Array(windows[..<split])
+        let sign: CGFloat = forward ? -1 : 1
+        var tracking = WorkspaceSwipe.Tracking()
+        var swipe: WorkspaceSwipe?
+        for frame in 0...(hz / 5) {
+          let fraction = CGFloat(frame) / CGFloat(hz / 5)
+          swipe = tracking.update(
+            travel: CGPoint(x: sign * 80 * fraction, y: 3 * sin(fraction * 6)),
+            velocity: CGPoint(x: sign * 400, y: 0))
+        }
+        XCTAssertEqual(swipe?.ready, true)
+        if n.isMultiple(of: 5) {
+          let interrupt = n.isMultiple(of: 10)
+            ? CGPoint(x: sign * 54, y: 1) : CGPoint(x: sign * 75, y: 72)
+          XCTAssertNil(tracking.update(travel: interrupt))
+          XCTAssertNil(tracking.update(travel: CGPoint(x: sign * 92, y: 1)))
+        } else {
+          XCTAssertEqual(tracking.update(travel: CGPoint(x: sign * 80, y: 1))?.ready, true)
+          history.update(listing.confirmingFocus(expected.first), confirmed: expected)
+          XCTAssertEqual(history.current, expected)
+          XCTAssertEqual(history.previous, old)
+          if case let .pair(pair) = expected {
+            history.update(listing.confirmingFocus(pair.right))
+            XCTAssertEqual(history.current, expected)
+            XCTAssertEqual(history.previous, old)
+          }
+          if n.isMultiple(of: 11) {
+            history.update(listing.confirmingFocus(old.first), confirmed: old)
+            XCTAssertEqual(history.previous, expected)
+          } else {
+            index = next
+          }
+        }
+        XCTAssertEqual(history.current, ring[index])
+        XCTAssertEqual(history.sidebarPairs, pairs)
+        XCTAssertEqual(history.sidebar.map(\.id), windows.map(\.id))
+      }
+    }
+  }
+
   func testSidebarTargetsStayPutWhileSwitchingAndFollowLiveMembership() {
     let rows = (1...7).map { WorkspaceItem(app: UUID(), name: "Note \($0)", kind: .window) }
     var history = WorkspaceHistory()
