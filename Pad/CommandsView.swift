@@ -3,19 +3,34 @@ import SwiftUI
 
 struct CommandsView: View {
   @ObservedObject var client: Client
+  var compact = false
   @State private var filter = ""
 
   var body: some View {
     Group {
       switch client.commandResult {
-      case .list(_, let rows, let back):
+      case .list(let title, let rows, let back):
         let matches = rows.filter {
           filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter)
         }
         VStack(spacing: 0) {
-          PanelFilter(label: "Find in this menu", text: $filter)
+          if compact {
+            HStack {
+              if back {
+                Button { load(.parent) } label: {
+                  Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("Parent menu")
+              }
+              Text(verbatim: title).font(.headline).lineLimit(1)
+              Spacer()
+              Button { client.closeMenu() } label: {
+                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+              }.accessibilityLabel("Dismiss").keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 8)
+            Divider()
+          } else { PanelFilter(label: "Find in this menu", text: $filter) }
           List {
-            if back {
+            if back && !compact {
               Button("Parent menu", systemImage: "arrow.turn.up.left") { load(.parent) }
             }
             Section {
@@ -38,6 +53,8 @@ struct CommandsView: View {
                   }.frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, row.startsGroup && filter.isEmpty ? 9 : 0)
                 }
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 14))
+                .listRowSeparator(compact && !row.startsGroup ? .hidden : .automatic)
                 .buttonStyle(.plain)
                 .disabled(!row.enabled)
                 .opacity(row.enabled ? 1 : 0.42)
@@ -46,6 +63,7 @@ struct CommandsView: View {
               }
             }
           }
+          .listStyle(.plain)
           .overlay {
             if matches.isEmpty { ContentUnavailableView.search(text: filter) }
           }
@@ -63,7 +81,7 @@ struct CommandsView: View {
       default: ProgressView("Reading Mac menus…")
       }
     }
-    .onAppear { if client.commandResult == nil { load(.root) } }
+    .onAppear { if !compact && client.commandResult == nil { load(.root) } }
 
   }
 

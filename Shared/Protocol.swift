@@ -12,6 +12,7 @@ public enum Mode: String, CaseIterable {
 }
 public enum WindowAction: String, Codable, CaseIterable {
   case close, minimize, zoom, left, right, center
+  case fill, topLeft, topRight, bottomLeft, bottomRight, restore
 }
 public enum CursorStyle: String, Codable, Equatable {
   case arrow, iBeam, pointingHand, openHand, closedHand, crosshair, resizeLeftRight, resizeUpDown,
@@ -63,6 +64,10 @@ public struct Display: Codable, Identifiable, Equatable {
   public var compressedAudio: Bool?
   public var cursorSync: Bool?
   public var gestures: Bool?
+  public var workspace: Bool?
+  public var windowPairs: Bool?
+  public var tilingArea: CGRect?
+  public var previews: Bool?
   // Preserve local work across a quality-only stream replacement. A
   // different display, window or geometry must start with a clean canvas.
   public func continuesView(of previous: Display?) -> Bool {
@@ -80,6 +85,9 @@ public struct Context: Codable, Equatable {
   public var window: UUID?
   public var frame: CGRect?
   public var controls: CGRect?
+  public var canRestore: Bool?
+  public var buttons: [WindowButton]?
+  public var headings: [MenuHeading]?
   public var field: UUID?
   public var editable: CGRect?
   public var caret: CGRect?
@@ -110,6 +118,14 @@ public enum Message: Codable {
   case watchWindow(UUID, UUID)
   case audioEnabled(UUID, Bool)
   case profile(UUID, StreamProfile)
+  case listWorkspace(UUID, Double, UUID)
+  case workspace(UUID, UUID, [WorkspaceItem])
+  case workspaceIcon(UUID, UUID, Data)
+  case previewWorkspace(UUID, Double, UUID, [UUID])
+  case workspacePreview(UUID, UUID, UUID, Data)
+  case focusWorkspace(UUID, Double, UUID, UUID)
+  case pairWorkspace(UUID, Double, UUID, WindowPair)
+  case workspaceResult(UUID, UUID, Bool)
   case listApps(UUID, Double, UUID)
   case apps(UUID, UUID, [MacAppChoice])
   case activate(UUID, Double, UUID)

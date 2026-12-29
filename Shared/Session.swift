@@ -66,6 +66,10 @@ public enum PencilAction: String, CaseIterable {
   case system = "Follow iPad settings"
   case menu = "Session controls"
   case markup = "Mark up screen"
+  case search = "Quick search"
+  case overview = "Window overview"
+  case arrange = "Arrange window"
+  case back = "Switch back"
   case zoom = "Zoom at pointer"
   case fit = "Fit desktop"
   case none = "Off"
@@ -125,16 +129,64 @@ public struct FrameCounter {
   }
 }
 
+public enum ThreeFingerTap: String, Codable, CaseIterable {
+  case overview = "Window overview"
+  case search = "Quick search"
+  case back = "Switch back"
+  case zoom = "Zoom or reset"
+  case keyboard = "Keyboard"
+  case settings = "Session settings"
+  case off = "Off"
+}
+
+public enum ThreeFingerSwipes: String, Codable, CaseIterable {
+  case windows = "Glass windows"
+  case spaces = "Mac Spaces"
+  case off = "Off"
+}
+
+public struct ManualAddress: Equatable {
+  public let host: String
+  public let port: UInt16
+  public let id: String
+  public init?(host: String, port: String, id: String) {
+    let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !host.isEmpty, !host.contains(where: { $0.isWhitespace || $0 == "/" }),
+      let port = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)), port != 0,
+      id.count == 8, id.allSatisfy({ $0.isASCII && $0.isHexDigit })
+    else { return nil }
+    self.host = host
+    self.port = port
+    self.id = id.uppercased()
+  }
+}
+
 public struct ControlPreferences: Codable, Equatable {
   public var trackpad = false
   public var invertScroll = false
   public var remap = 0
   public var macStrip = true
   public var pencilPressure: Bool?
+  public var hoverMode: PencilHoverMode?
+  public var edgeTiling: Bool?
   public var pointerSpeed: Double?
   public var autoKeyboard: Bool?
   public var sendDiagnostics: Bool?
   public var dragDelay: Double?
+  public var dragWithOneFinger: Bool?
+  public var threeFingerTap: ThreeFingerTap?
+  public var threeFingerSwipes: Bool?
+  public var swipeMode: ThreeFingerSwipes?
+  public func swipes(workspace: Bool, spaces: Bool) -> ThreeFingerSwipes {
+    let preference = swipeMode ?? threeFingerSwipes.map { $0 ? .spaces : .off }
+    switch preference {
+    case .windows: return workspace ? .windows : .off
+    case .spaces: return spaces ? .spaces : .off
+    case .off: return .off
+    case nil: return workspace ? .windows : (spaces ? .spaces : .off)
+    }
+  }
   public var gain: Double { min(2, max(0.4, pointerSpeed ?? 1)) }
   public var delay: Double { min(0.4, max(0.12, dragDelay ?? 0.23)) }
   public init() {}

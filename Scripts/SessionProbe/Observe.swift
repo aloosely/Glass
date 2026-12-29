@@ -6,6 +6,8 @@ private var colors = [Bool]()
 private var lastStage: UUID?
 private var complete = false
 private var changing = false
+private var confirmedMenu = false
+private var requestedPair = false
 
 extension Client {
   func connectProbe() {
@@ -25,14 +27,39 @@ extension Client {
     channel.received = { [weak self] packet in
       guard let self else { return }
       self.receive(packet)
+      if case .message(.menuReply(_, _, .performed)) = packet, step == 4 {
+        confirmedMenu = !self.menu
+      }
       if let option = self.windows?.first, step == 1 { self.watch(option) }
     }
     observeProbe = { [weak self] image in self?.sample(image) }
     channel.start()
   }
 
+  private func awaitWorkspace(_ heading: MenuHeading, remaining: Int) {
+    guard remaining > 0 else { link?.send(.end("Workspace timeout")); return }
+    if confirmedMenu {
+      complete = true
+      link?.send(.end("verified"))
+      return
+    }
+    if switching == nil, !workspaceLoading, !menu {
+      if !requestedPair, workspaceItems.count == 2, canPairWindows {
+        requestedPair = true
+        openPair(WindowPair(left: workspaceItems[0].id, right: workspaceItems[1].id))
+      } else if requestedPair, history.pairs.count == 1 {
+        showHeading(heading, targets: [(heading, heading.frame)])
+      }
+    } else if case .list("File", let rows, _) = commandResult, let first = rows.first {
+      requestCommands(.choose(first.id))
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+      self?.awaitWorkspace(heading, remaining: remaining - 1)
+    }
+  }
+
   private func sample(_ image: CGImage) {
-    guard !complete, let stream, !control, presented, image.width == 480, image.height == 300,
+    guard !complete, let stream, control == (step == 4), presented, image.width == 480, image.height == 300,
       let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data)
     else { return }
     if stream != lastStage {
@@ -58,8 +85,15 @@ extension Client {
       step = 3
       select(1, .h264)
     case 3 where display?.window == nil:
-      complete = true
-      link?.send(.end("verified"))
+      step = 4
+      showMenu()
+      refreshFromMenu()
+    case 4 where display?.window == nil:
+      guard refreshWait > 0 else { link?.send(.end("Refresh not recorded")); return }
+      guard let item = workspaceItems.first, item.kind == .minimized,
+        let heading = context.headings?.first else { changing = false; return }
+      switchTo(item)
+      awaitWorkspace(heading, remaining: 70)
     default: link?.send(.end("Unexpected stream"))
     }
   }

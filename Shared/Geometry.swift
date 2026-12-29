@@ -96,10 +96,10 @@ public enum FingerMotion: Equatable {
   case pending, drag, scroll
   public static func resolve(
     distance: CGFloat, elapsed: Double, delay: Double,
-    handle: Bool, clicks: Int
+    handle: Bool, clicks: Int, dragWithOneFinger: Bool = false
   ) -> Self {
     guard distance >= (handle ? 7 : 10) else { return .pending }
-    return handle || elapsed >= delay || clicks > 1 ? .drag : .scroll
+    return dragWithOneFinger || handle || elapsed >= delay || clicks > 1 ? .drag : .scroll
   }
 }
 

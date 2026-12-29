@@ -20,10 +20,10 @@ struct Desktop: UIViewRepresentable {
   // buffer, including while the view is waiting for layout.
   final class Renderer: UIView {
     private let picture = CALayer()
-    private var pending: (CVPixelBuffer, UInt64)?
-    private var submitted: UInt64 = 0
+    private var pending: (CVPixelBuffer, UUID, UInt64)?
+    private var submitted: (UUID, UInt64)?
     private var refresh: CADisplayLink?
-    var drawn: ((UInt64) -> Void)?
+    var drawn: ((UUID, UInt64) -> Void)?
     var mapping: Mapping? {
       didSet { setNeedsLayout() }
     }
@@ -58,8 +58,8 @@ struct Desktop: UIViewRepresentable {
       schedule()
     }
 
-    func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
-      pending = (buffer, n)
+    func update(_ buffer: CVPixelBuffer, _ stream: UUID, _ n: UInt64) {
+      pending = (buffer, stream, n)
       schedule()
     }
 
@@ -74,12 +74,12 @@ struct Desktop: UIViewRepresentable {
       // Wait for the transaction to reach the presentation tree before
       // acknowledging startup. Never let a newer buffer displace the first
       // submitted frame before it has appeared.
-      if submitted != 0 {
+      if let submitted {
         guard picture.presentation()?.contents != nil else { return }
-        drawn?(submitted)
-        submitted = 0
+        drawn?(submitted.0, submitted.1)
+        self.submitted = nil
       }
-      guard let (buffer, n) = pending, let image = makeImage(buffer) else {
+      guard let (buffer, stream, n) = pending, let image = makeImage(buffer) else {
         refresh?.invalidate()
         refresh = nil
         return
@@ -89,7 +89,7 @@ struct Desktop: UIViewRepresentable {
       CATransaction.setDisableActions(true)
       picture.contents = image
       CATransaction.commit()
-      submitted = n
+      submitted = (stream, n)
     }
 
     // The provider retains the decoded surface until Core Animation releases
@@ -165,6 +165,7 @@ struct Desktop: UIViewRepresentable {
       }
     }
     private var latest: CVPixelBuffer?
+    private var streamID = UUID()
     private var number: UInt64 = 0
     weak var timing: StageRecorder?
     private var arrived: Double?
@@ -175,8 +176,8 @@ struct Desktop: UIViewRepresentable {
       default: return 0
       }
     }
-    var visible: ((UInt64, Double) -> Void)?
-    var drawn: ((UInt64) -> Void)?
+    var visible: ((UUID, UInt64, Double) -> Void)?
+    var drawn: ((UUID, UInt64) -> Void)?
     var mapping: Mapping? {
       didSet {
         if mapping?.image != oldValue?.image || mapping?.viewport != oldValue?.viewport {
@@ -215,12 +216,13 @@ struct Desktop: UIViewRepresentable {
     }
     deinit { videoPass?.flush() }
     required init(coder: NSCoder) { fatalError() }
-    func update(_ buffer: CVPixelBuffer, _ n: UInt64) {
+    func update(_ buffer: CVPixelBuffer, _ stream: UUID, _ n: UInt64) {
       let time = CACurrentMediaTime()
       if arrived != nil, let timing {
         timing.detail.framesMerged = (timing.detail.framesMerged ?? 0) + 1
       }
       latest = buffer
+      streamID = stream
       number = n
       arrived = time
       if time - lastUpdate < 0.075 && (profile == .text || profile == .automatic) {
@@ -336,6 +338,7 @@ struct Desktop: UIViewRepresentable {
           image, to: drawable.texture, commandBuffer: command, bounds: image.extent,
           colorSpace: space)
       }
+      let stream = streamID
       let frame = number
       let commit = CACurrentMediaTime()
       timing?.record(.renderCPU, commit - start)
@@ -344,7 +347,7 @@ struct Desktop: UIViewRepresentable {
         guard time > 0 else { return }
         DispatchQueue.main.async {
           self?.timing?.record(.commitToVisible, time - commit)
-          self?.visible?(frame, max(0, CACurrentMediaTime() - time))
+          self?.visible?(stream, frame, max(0, CACurrentMediaTime() - time))
         }
       }
       command.addCompletedHandler { [weak self] buffer in
@@ -363,7 +366,7 @@ struct Desktop: UIViewRepresentable {
             }
             if self.schedule.finish(ticket) {
               self.enqueueDraw()
-            } else if canFallBack {
+            } else if self.consecutiveGPUErrors <= 3 {
               self.invalidateImage()
             }
             return
@@ -374,7 +377,7 @@ struct Desktop: UIViewRepresentable {
             self.timing?.record(.gpuWait, began - commit)
             self.timing?.record(.gpu, ended - began)
           }
-          self.drawn?(frame)
+          self.drawn?(stream, frame)
         }
       }
       command.present(drawable)

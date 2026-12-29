@@ -116,6 +116,9 @@ extension SessionTests {
     first.pointerSpeed = 1.3
     first.dragDelay = 0.36
     first.remap = 1
+    first.dragWithOneFinger = true
+    first.threeFingerTap = .keyboard
+    first.threeFingerSwipes = false
     first.save(for: "A", store: store)
     var second = ControlPreferences.load(for: "B", store: store)
     XCTAssertFalse(second.trackpad)
@@ -136,6 +139,9 @@ extension SessionTests {
     XCTAssertEqual(prefs.gain, 1)
     XCTAssertEqual(prefs.delay, 0.23)
     XCTAssertNil(prefs.autoKeyboard)
+    XCTAssertNil(prefs.dragWithOneFinger)
+    XCTAssertNil(prefs.threeFingerTap)
+    XCTAssertNil(prefs.threeFingerSwipes)
     prefs.pointerSpeed = 10
     prefs.dragDelay = -1
     XCTAssertEqual(prefs.gain, 2)
@@ -158,5 +164,34 @@ extension SessionTests {
     var other = next
     other.window = WindowOption(application: "Preview", title: "File")
     XCTAssertFalse(other.continuesView(of: next))
+  }
+}
+
+extension SessionTests {
+  func testManualAddressMatchesBonjourIdentity() throws {
+    let address = try XCTUnwrap(
+      ManualAddress(host: " Mac.local ", port: " 50304 ", id: " a123beef\n"))
+    XCTAssertEqual(address.host, "Mac.local")
+    XCTAssertEqual(address.port, 50304)
+    XCTAssertEqual(address.id, "A123BEEF")
+    for host in ["  ", "http://localhost", "mac.local/path", "bad name"] {
+      XCTAssertNil(ManualAddress(host: host, port: "8080", id: "ABCDEF01"))
+    }
+    for port in ["0", "-1", "65536", "12a"] {
+      XCTAssertNil(ManualAddress(host: "host", port: port, id: "ABCDEF01"))
+    }
+    for id in ["123", "1234567Z", "１２３４５６７８", "123456789"] {
+      XCTAssertNil(ManualAddress(host: "host", port: "123", id: id))
+    }
+  }
+
+  func testRefreshCountdownAndRequestUseSameClock() {
+    var recovery = VideoRecovery()
+    XCTAssertEqual(recovery.remaining(now: 3), 0)
+    XCTAssertTrue(recovery.request(now: 3))
+    XCTAssertEqual(recovery.remaining(now: 3.5), 12)
+    XCTAssertFalse(recovery.request(now: 14.99))
+    XCTAssertEqual(recovery.remaining(now: 15), 0)
+    XCTAssertTrue(recovery.request(now: 15))
   }
 }

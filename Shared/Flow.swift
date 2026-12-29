@@ -87,8 +87,12 @@ public struct Quality {
 public struct VideoRecovery {
   private var lastRequest: Double?
   public init() {}
+  public func remaining(now: Double) -> Int {
+    guard let lastRequest else { return 0 }
+    return Int(ceil(max(0, 12 - (now - lastRequest))))
+  }
   public mutating func request(now: Double) -> Bool {
-    if let lastRequest, now - lastRequest < 12 { return false }
+    guard remaining(now: now) == 0 else { return false }
     lastRequest = now
     return true
   }
@@ -105,6 +109,7 @@ public struct FlightWindow {
   private let interval: Double
   private var transitFloor: Double?
   private var observations = 0
+  private var acknowledgedOnce = false
   // A measured round trip includes hardware encode and decode. Allow two
   // more display intervals of jitter, retaining the old ceiling on slow links.
   public var ageLimit: Double {
@@ -123,6 +128,7 @@ public struct FlightWindow {
     limit = min(16, max(4, Int(ceil(Double(fps) * 0.16))))
   }
   public enum Block { case local, remote, bytes, age }
+  fileprivate var oldest: Double? { issued.values.min() }
   public var count: Int { outstanding.count }
   public var bytes: Int { outstanding.values.reduce(0, +) }
   public var blocked: Block? { blocked(at: ProcessInfo.processInfo.systemUptime) }
@@ -132,7 +138,7 @@ public struct FlightWindow {
     if bytes >= max(256 * 1024, rate / 8 / 8) { return .bytes }
     // Saturated paths can carry many very small frames. A time limit catches
     // this even when the byte limit is not reached. Issued frames stay ordered.
-    if let oldest = issued.values.min(), time - oldest >= ageLimit { return .age }
+    if let oldest, time - oldest >= ageLimit { return .age }
     return nil
   }
   public mutating func submit(at time: Double = ProcessInfo.processInfo.systemUptime) -> UInt64? {
@@ -155,13 +161,75 @@ public struct FlightWindow {
   public mutating func ack(_ n: UInt64, at time: Double = ProcessInfo.processInfo.systemUptime) {
     guard let start = issued[n] else { return }
     // The first acknowledgement includes the UI and decoder cold start.
-    if n > 1, time.isFinite, time >= start {
+    if acknowledgedOnce, time.isFinite, time >= start {
       let transit = time - start
       transitFloor = min(transit, (transitFloor ?? transit) + 0.00025)
       observations += 1
     }
+    acknowledgedOnce = true
     outstanding = outstanding.filter { $0.key > n }
     issued = issued.filter { $0.key > n }
     local = local.filter { $0 > n }
+  }
+}
+
+// VideoToolbox completes in decode order. A submission consumes credit, but only
+// an actual access unit gets a wire number. Keep the mapping until cumulative
+// acknowledgement so a late write completion can't free a different ticket.
+public struct VideoDelivery {
+  private var flight: FlightWindow
+  private var tickets = [UInt64: UInt64]()
+  private var delivered: UInt64 = 0
+  private var drops = 0
+  private var lostUpdateAt: Double?
+  public private(set) var starting = true
+  public init(fps: Int, rate: Int) { flight = FlightWindow(fps: fps, rate: rate) }
+  public var rate: Int {
+    get { flight.rate }
+    set { flight.rate = newValue }
+  }
+  public var count: Int { flight.count }
+  public var bytes: Int { flight.bytes }
+  public var blocked: FlightWindow.Block? { flight.blocked }
+  public var ageLimit: Double { flight.ageLimit }
+  public var nextFrame: UInt64 { delivered + UInt64(count - tickets.count) + 1 }
+
+  public mutating func submit(at time: Double = ProcessInfo.processInfo.systemUptime) -> UInt64? {
+    guard !starting || count == 0 else { return nil }
+    guard let ticket = flight.submit(at: time) else { return nil }
+    lostUpdateAt = nil
+    return ticket
+  }
+  public mutating func dropped(
+    _ ticket: UInt64, at time: Double = ProcessInfo.processInfo.systemUptime
+  ) {
+    flight.cancel(ticket)
+    // If this was the final edit, ScreenCaptureKit may stay idle indefinitely.
+    if ticket == flight.submitted { lostUpdateAt = time }
+    drops += 1
+  }
+  public mutating func encoded(_ frame: VideoFrame) -> VideoFrame {
+    delivered += 1
+    drops = 0
+    tickets[delivered] = frame.number
+    flight.encoded(frame.number, bytes: frame.bytes.count)
+    return VideoFrame(frame.stream, delivered, frame.sets, frame.bytes)
+  }
+  public mutating func sent(_ number: UInt64) {
+    if let ticket = tickets[number] { flight.sent(ticket) }
+  }
+  public mutating func ack(_ number: UInt64, at time: Double = ProcessInfo.processInfo.systemUptime)
+  {
+    guard let ticket = tickets[number] else { return }
+    starting = false
+    flight.ack(ticket, at: time)
+    tickets = tickets.filter { $0.key > number }
+  }
+  public func stalled(at time: Double) -> Bool {
+    // An unchanged desktop has no work in flight. Let the client handle cold
+    // startup separately, since preparing its renderer can take several seconds.
+    if drops >= 8 { return true }
+    guard !starting, let pending = flight.oldest ?? lostUpdateAt else { return false }
+    return time - pending > 3
   }
 }

@@ -8,11 +8,18 @@ import Network
 // decoder and credit window. No screen recording or input permissions.
 @main final class PacingProbe {
   let key = NetworkPolicy.key(), id = UUID()
-  let w = 2420, h = 1566
+  let highRefresh = CommandLine.arguments.contains("--high-refresh")
+  let injectDrops = CommandLine.arguments.contains("--drops")
+  var w: Int { 2420 }
+  var h: Int { highRefresh ? 1668 : 1566 }
+  var fps: Int { highRefresh ? 120 : 60 }
+  var rate: Int { highRefresh ? 55_000_000 : 20_000_000 }
+  var submitted = 0, dropped = 0, injected = 0
   lazy var encoder = try! Encoder(
-    width: w, height: h, codec: .hevc, bitrate: 20_000_000, wideColor: true)
-  lazy var decoder = Decoder(.hevc, width: w, height: h, nativeVideo: true)
-  var flight = FlightWindow(fps: 60, rate: 20_000_000)
+    width: w, height: h, codec: .hevc, bitrate: rate, fps: fps, wideColor: true)
+  lazy var decoder = Decoder(
+    .hevc, width: w, height: h, nativeVideo: true, fullRange: true, fps: fps)
+  lazy var flight = VideoDelivery(fps: fps, rate: rate)
   var server: GlassCore.Link!, client: GlassCore.Link!
   var listener: NWListener!
   var timer: DispatchSourceTimer!
@@ -35,7 +42,7 @@ import Network
       var image: CVPixelBuffer?
       precondition(
         CVPixelBufferCreate(
-          nil, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+          nil, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
           [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &image) == 0
       )
       let buffer = image!
@@ -64,7 +71,8 @@ import Network
               false))
           timer = DispatchSource.makeTimerSource(queue: .main)
           timer.schedule(
-            deadline: .now(), repeating: .nanoseconds(16_666_667), leeway: .microseconds(300))
+            deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps),
+            leeway: .microseconds(300))
           timer.setEventHandler { [self] in generate() }
           timer.resume()
         }
@@ -97,10 +105,10 @@ import Network
   }
   func generate() {
     count += 1
-    if count == 121 || count == 241 {
-      holdUntil = clock + (count == 121 ? 0.100 : 0.430)
+    if count == 2 * fps + 1 || count == 4 * fps + 1 {
+      holdUntil = clock + (count == 2 * fps + 1 ? 0.100 : 0.430)
     }
-    if count.isMultiple(of: 60) {
+    if count.isMultiple(of: fps) {
       server.sampleTransport()
       _ = metrics.drain()
     }
@@ -109,17 +117,31 @@ import Network
       return
     }
     peak = max(peak, flight.count)
-    starts[n] = clock
+    // Mimic a missing output before encoding. Never remove a real reference.
+    if injectDrops && (n == 1 || n == 50 || n == 51 || n == 200) {
+      injected += 1
+      flight.dropped(n)
+      return
+    }
+    let start = clock
+    submitted += 1
     try! encoder.encode(
-      images[Int(n % 2)], stream: id, number: n, time: CMTime(value: Int64(count), timescale: 60)
+      images[submitted % 2], stream: id, number: n,
+      time: CMTime(value: Int64(count), timescale: Int32(fps))
     ) { [self] frame in
       DispatchQueue.main.async { [self] in
-        guard let frame else { fatalError("Encoder failed") }
-        flight.encoded(n, bytes: frame.bytes.count)
-        server.write(.video(frame)) { [self] in flight.sent(n) }
+        guard let frame else {
+          flight.dropped(n)
+          dropped += 1
+          finishIfReady()
+          return
+        }
+        let wire = flight.encoded(frame)
+        starts[wire.number] = start
+        server.write(.video(wire)) { [self] in flight.sent(wire.number) }
       }
     }
-    if count >= 420 { timer.cancel() }
+    if count >= 7 * fps { timer.cancel() }
   }
   func receive(_ frame: VideoFrame, _ image: CVPixelBuffer) {
     let n = frame.number
@@ -141,16 +163,21 @@ import Network
     } else {
       client.send(.ack(id, n))
     }
-    if count >= 420 && n == flight.submitted {
+    finishIfReady()
+  }
+  func finishIfReady() {
+    if count >= 7 * fps && elapsed.count + dropped == submitted {
+      guard !elapsed.isEmpty else { exit(1) }
       let sorted = elapsed.sorted()
       print(
         "Timed ticks", count, "decoded", elapsed.count, "changes", changes, "blocked", blocked,
-        "peak outstanding", peak)
+        "peak outstanding", peak, "encoder drops", dropped, "injected", injected)
       print(
         "Encode to decoded ms", "median", sorted[sorted.count / 2], "p95",
         sorted[sorted.count * 95 / 100], "age budget", flight.ageLimit * 1000)
       precondition(
-        changes >= elapsed.count - 1 && elapsed.count > 300 && blocked > 10 && peak <= 10)
+        changes >= elapsed.count - dropped - 1 && elapsed.count > 300 && blocked > 10
+          && peak <= (highRefresh ? 16 : 10) && injected == (injectDrops ? 4 : 0))
       exit(0)
     }
   }

@@ -169,3 +169,75 @@ extension PacingTests {
     XCTAssertTrue(f.shouldShow(9, newest: 9, now: 0.026, fps: 60))
   }
 }
+
+extension PacingTests {
+  func testDroppedFirstPictureCanRetryAndStillStartsAtOne() throws {
+    var stream = VideoDelivery(fps: 60, rate: 20_000_000)
+    stream.dropped(try XCTUnwrap(stream.submit(at: 0)))
+    XCTAssertEqual(stream.nextFrame, 1)
+    let retry = try XCTUnwrap(stream.submit(at: 0.1))
+    let first = stream.encoded(VideoFrame(UUID(), retry, [], Data([1])))
+    XCTAssertEqual(first.number, 1)
+    stream.sent(first.number)
+    stream.ack(retry, at: 0.11)
+    XCTAssertTrue(stream.starting)
+    XCTAssertNil(stream.submit(at: 0.12))
+    XCTAssertFalse(stream.stalled(at: 6))
+    stream.ack(first.number, at: 6)
+    XCTAssertFalse(stream.starting)
+    XCTAssertEqual(stream.count, 0)
+    XCTAssertNotNil(stream.submit(at: 6.01))
+  }
+
+  func testDropsUnderLoadPreserveWireOrderAndCredit() throws {
+    var stream = VideoDelivery(fps: 120, rate: 50_000_000)
+    let id = UUID()
+    func frame(_ ticket: UInt64) -> VideoFrame {
+      VideoFrame(id, ticket, [], Data([1, 2, 3]))
+    }
+    let first = try XCTUnwrap(stream.submit(at: 0))
+    _ = stream.encoded(frame(first))
+    stream.ack(1, at: 0.01)
+    let second = try XCTUnwrap(stream.submit(at: 0.02))
+    let third = try XCTUnwrap(stream.submit(at: 0.03))
+    stream.dropped(second)
+    XCTAssertEqual(stream.encoded(frame(third)).number, 2)
+    XCTAssertEqual(stream.nextFrame, 3)
+    let fourth = try XCTUnwrap(stream.submit(at: 0.04))
+    XCTAssertEqual(stream.encoded(frame(fourth)).number, 3)
+    XCTAssertNil(stream.submit(at: 0.05))
+    stream.sent(2)
+    XCTAssertNotNil(stream.submit(at: 0.05))
+    XCTAssertEqual(stream.bytes, 6)
+    stream.ack(3, at: 0.06)
+    stream.sent(3)
+    XCTAssertEqual(stream.count, 1)
+    XCTAssertEqual(stream.bytes, 0)
+    XCTAssertFalse(stream.stalled(at: 1))
+    XCTAssertTrue(stream.stalled(at: 4))
+  }
+
+  func testRecoveryRequiresActualPendingWorkOrRepeatedDrops() throws {
+    var stream = VideoDelivery(fps: 60, rate: 20_000_000)
+    let first = try XCTUnwrap(stream.submit(at: 0))
+    _ = stream.encoded(VideoFrame(UUID(), first, [], Data([1])))
+    stream.ack(1, at: 0.1)
+    XCTAssertFalse(stream.stalled(at: 3600))
+    let edit = try XCTUnwrap(stream.submit(at: 3601))
+    stream.dropped(edit, at: 3601.1)
+    XCTAssertTrue(stream.stalled(at: 3605))
+    let recovered = try XCTUnwrap(stream.submit(at: 3606))
+    _ = stream.encoded(VideoFrame(UUID(), recovered, [], Data([1])))
+    stream.ack(2, at: 3606.01)
+    XCTAssertFalse(stream.stalled(at: 7200))
+    for attempt in 1...8 {
+      let time = 7200 + Double(attempt)
+      let ticket = try XCTUnwrap(stream.submit(at: time))
+      stream.dropped(ticket, at: time)
+      XCTAssertEqual(stream.stalled(at: time), attempt == 8)
+    }
+    let next = try XCTUnwrap(stream.submit(at: 7209))
+    XCTAssertEqual(stream.encoded(VideoFrame(UUID(), next, [], Data([1]))).number, 3)
+    XCTAssertFalse(stream.stalled(at: 7209.01))
+  }
+}

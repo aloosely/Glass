@@ -1,0 +1,58 @@
+name: Glass iPad UI
+
+on:
+  push:
+    branches: ['qa/glass-*']
+
+permissions:
+  contents: read
+
+jobs:
+  ipad:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Choose an iPad on the latest installed iOS runtime
+        run: |
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          devices = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+          choices = []
+          for runtime, entries in devices.items():
+              match = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
+              if match and int(match[1]) >= 26:
+                  for device in entries:
+                      name = device["name"]
+                      if name.startswith("iPad") and "mini" not in name:
+                          choices.append((int(match[1]), int(match[2]), "11-inch" in name,
+                                          "Pro" in name, name, device["udid"]))
+          if not choices:
+              raise SystemExit("Install an iPad simulator running iOS 26 or later")
+          major, minor, _, _, name, udid = max(choices)
+          print(f"{name} on iOS {major}.{minor}")
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              print(f"SIM_ID={udid}", file=output)
+          PY
+      - name: Run every Glass UI test
+        run: |
+          Scripts/glass test -resultBundlePath "$RUNNER_TEMP/Glass.xcresult" \
+            -collect-test-diagnostics never -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180
+      - name: Check that the full suite ran
+        if: always()
+        run: |
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Glass.xcresult" \
+            > "$RUNNER_TEMP/summary.json"
+          python3 - "$RUNNER_TEMP/summary.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1]))
+          print(json.dumps(result, indent=2))
+          if (result["passedTests"] < 9 or result["failedTests"] or result["skippedTests"]
+                  or result["passedTests"] != result["totalTestCount"]):
+              raise SystemExit("Incomplete iPad UI test suite")
+          PY

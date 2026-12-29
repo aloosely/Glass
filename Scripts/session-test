@@ -42,8 +42,8 @@ assert '    browse()\n    let timer' in code
 client.write_text(code.replace('    browse()\n    let timer','    connectProbe()\n    let timer') + Path('Scripts/SessionProbe/Observe.swift').read_text())
 render = src / 'Renderer.swift'
 code = render.read_text()
-assert 'drawn?(submitted)' in code
-render.write_text(code.replace('drawn?(submitted)', '''drawn?(submitted)
+assert 'drawn?(submitted.0, submitted.1)' in code
+render.write_text(code.replace('drawn?(submitted.0, submitted.1)', '''drawn?(submitted.0, submitted.1)
         if let contents = picture.presentation()?.contents, window?.isKeyWindow == true,
           CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
           observeProbe?(contents as! CGImage)
@@ -62,8 +62,10 @@ xcrun simctl boot "$device"
 booted=1
 bounded 330 xcrun simctl bootstatus "$device" > "$dir/startup" || { tail -6 "$dir/startup"; exit 1; }
 echo "Simulator ready"
-bounded 90 xcrun simctl install "$device" "$app"
+# A cold runtime may need over 90 seconds for its first installation.
+# Clean up the disposable bundle even if the client times out mid-install.
 installed=1
+bounded 210 xcrun simctl install "$device" "$app"
 echo 'Test client installed'
 "$dir/Probe" "$dir/config" &
 server=$!

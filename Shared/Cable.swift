@@ -6,10 +6,10 @@ import Network
 public enum Cable {
   public static let port: UInt16 = 49371
 
-  public static func listener(key: Data) throws -> NWListener {
+  public static func listener(key: Data, on localPort: NWEndpoint.Port? = nil) throws -> NWListener {
     let params = NetworkPolicy.parameters(key, nearby: false)
     params.requiredLocalEndpoint = .hostPort(
-      host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+      host: "127.0.0.1", port: localPort ?? NWEndpoint.Port(rawValue: port)!)
     return try NWListener(using: params)
   }
 }

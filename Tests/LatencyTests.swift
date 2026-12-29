@@ -6,11 +6,12 @@ import XCTest
 final class LatencyTests: XCTestCase {
   func testDelayedRepliesDoNotGateEveryPairOfFrames() throws {
     var window = FlightWindow(fps: 60, rate: 26_000_000)
-    // Ten seconds, 10 ms local write, 90 ms decode receipt. The first
-    // frame that cannot be submitted at capture time fails the test.
+    // Simulate ten seconds at 60 Hz. A 10 ms write finishes before the
+    // next frame, and a 90 ms receipt arrives between ticks five and six.
+    // Use the simulated clock for both sides, even if XCTest is descheduled.
     for tick in 0..<600 {
-      if tick >= 6 { window.ack(UInt64(tick - 5)) }
-      let n = try XCTUnwrap(window.submit())
+      if tick >= 6 { window.ack(UInt64(tick - 5), at: Double(tick - 6) / 60 + 0.090) }
+      let n = try XCTUnwrap(window.submit(at: Double(tick) / 60))
       window.encoded(n, bytes: 54_000)
       window.sent(n)
     }

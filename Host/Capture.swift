@@ -12,7 +12,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private let audioQueue = DispatchQueue(label: "glass.audio", qos: .userInteractive)
   private var stream: SCStream?
   private var latest: CMSampleBuffer?
-  private var flight: FlightWindow
+  private var flight: VideoDelivery
   struct Measurement {
     let number: UInt64
     let skipped: Int, local: Int, remote: Int, bytes: Int, age: Int, outstanding: Int,
@@ -20,7 +20,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let gap: Double?, wait: Double, encode: Double, completed: Double, ageLimit: Double
   }
   private var latestAt = 0.0
-  private var starting = true
   private var gap: Double?
   private var ageBlocks = 0
   private var localBlocks = 0, remoteBlocks = 0, byteBlocks = 0
@@ -38,7 +37,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     sound: ((SoundFrame) -> Void)? = nil,
     output: @escaping (VideoFrame?) -> Void
   ) throws {
-    flight = FlightWindow(fps: fps, rate: rate)
+    flight = VideoDelivery(fps: fps, rate: rate)
     self.sound = sound
     self.soundEncoder = (sound != nil && compressedAudio) ? SoundCodec.Encoder() : nil
     self.id = id
@@ -78,7 +77,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     if sound != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
     self.stream = stream
   }
-  func start() async throws { try await stream?.startCapture() }
+  @MainActor func start() async throws {
+    guard let starting = stream else { throw CancellationError() }
+    try await starting.startCapture()
+    // The stop delegate can run before startCapture's continuation resumes.
+    // Read the flag behind any stop already queued by the delegate.
+    guard starting === stream, queue.sync(execute: { active }) else { throw CancellationError() }
+  }
   func stop() {
     queue.async {
       self.active = false
@@ -91,6 +96,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     queue.async {
       guard self.active else { return }
       self.active = false
+      self.latest = nil
       self.output(nil)
     }
   }
@@ -114,7 +120,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     else { return }
     if latest != nil {
       skipped += 1
-      if starting {
+      if flight.starting {
         remoteBlocks += 1
       } else {
         switch flight.blocked {
@@ -144,16 +150,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   var measured: ((Measurement) -> Void)?
   func ack(_ n: UInt64) {
     queue.async {
-      if n == 1 { self.starting = false }
       self.flight.ack(n)
       self.pump()
+    }
+  }
+  func checkProgress(onStall: @escaping () -> Void) {
+    queue.async {
+      guard self.active, self.flight.stalled(at: ProcessInfo.processInfo.systemUptime) else { return }
+      DispatchQueue.main.async(execute: onStall)
     }
   }
   func fence(_ reply: @escaping (UInt64) -> Void) {
     queue.async {
       guard self.active else { return }
       // A waiting capture predates this input. Skip it conservatively.
-      reply(self.flight.submitted + (self.latest == nil ? 1 : 2))
+      reply(self.flight.nextFrame + (self.latest == nil ? 0 : 1))
     }
   }
   func sent(_ n: UInt64) {
@@ -165,7 +176,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   private func pump() {
     // Keep just the freshest unencoded image while the first sync frame
     // is being displayed. Never discard a compressed reference frame.
-    guard !starting || flight.submitted == 0 else { return }
     guard active, let sample = latest, let image = sample.imageBuffer, let number = flight.submit()
     else { return }
     latest = nil
@@ -190,17 +200,17 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         self?.queue.async { [weak self] in
           guard let self, self.active else { return }
           if let frame {
-            self.flight.encoded(number, bytes: frame.bytes.count)
+            let frame = self.flight.encoded(frame)
             self.measured?(
               Measurement(
-                number: number, skipped: dropped, local: local, remote: remote, bytes: bytes,
+                number: frame.number, skipped: dropped, local: local, remote: remote, bytes: bytes,
                 age: age,
                 outstanding: outstanding, pendingBytes: self.flight.bytes, gap: gap, wait: wait,
                 encode: completed - start, completed: completed, ageLimit: self.flight.ageLimit))
             self.output(frame)
           } else {
             // A single dropped/empty frame from VideoToolbox must never kill the stream.
-            self.flight.cancel(number)
+            self.flight.dropped(number)
             self.pump()
           }
         }

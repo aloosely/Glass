@@ -6,13 +6,16 @@ derived="$PWD/.build/Xcode"
 build() {
     xcodebuild -project Glass.xcodeproj -scheme "$1" -derivedDataPath "$derived" -destination "$2" -configuration Debug "${@:3}"
 }
-simulator() {
+select_simulator() {
     if [[ -z "${SIM_ID:-}" ]]; then
         SIM_ID=$(xcrun simctl list devices available | awk -F '[()]' '/Glass 11 /{print $2; exit}')
         if [[ -z "$SIM_ID" ]]; then
             SIM_ID=$(xcrun simctl create 'Glass 11' com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB com.apple.CoreSimulator.SimRuntime.iOS-27-0)
         fi
     fi
+}
+simulator() {
+    select_simulator
     xcrun simctl bootstatus "$SIM_ID" -b
 }
 case "${1:-check}" in
@@ -26,7 +29,13 @@ case "${1:-check}" in
         products="$derived/Build/Products/Debug"
         xcrun swiftc -swift-version 5 -parse-as-library -I "$products" "$products/GlassCore.o" Host/Capture.swift Scripts/WindowProbe.swift -o .build/WindowProbe
         .build/WindowProbe ;;
-    test) simulator; build Glass "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO test ;;
+    test)
+        select_simulator
+        # Compile before booting so a cold simulator doesn't compete with the compiler.
+        destination="platform=iOS Simulator,id=$SIM_ID"
+        build Glass "$destination" -jobs 2 COMPILER_INDEX_STORE_ENABLE=NO -parallel-testing-enabled NO build-for-testing
+        xcrun simctl bootstatus "$SIM_ID" -b
+        build Glass "$destination" -parallel-testing-enabled NO test-without-building "${@:2}" ;;
     sim)
         simulator
         build Glass "platform=iOS Simulator,id=$SIM_ID" build

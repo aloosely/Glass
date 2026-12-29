@@ -4,6 +4,7 @@ import Foundation
 // arbitrary AX element, key equivalent, application or menu index.
 public enum MenuRequest: Codable, Equatable {
   case root, parent
+  case heading(MenuHeading, UUID?)
   case choose(UUID)
 }
 

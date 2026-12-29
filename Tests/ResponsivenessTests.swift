@@ -13,6 +13,12 @@ final class ResponsivenessTests: XCTestCase {
     XCTAssertEqual(motion(8, 0.12), .pending)
     XCTAssertEqual(motion(6, 0.37), .pending)
     XCTAssertEqual(motion(11, 0.06), .scroll)
+    for (distance, expected) in [(8.0, FingerMotion.pending), (11.0, .drag)] {
+      XCTAssertEqual(
+        FingerMotion.resolve(
+          distance: distance, elapsed: 0.05, delay: 0.23,
+          handle: false, clicks: 1, dragWithOneFinger: true), expected)
+    }
     XCTAssertEqual(motion(11, 0.28), .drag)
     XCTAssertEqual(motion(8, 0.03, true), .drag)
     XCTAssertEqual(motion(11, 0.05, false, 2), .drag)

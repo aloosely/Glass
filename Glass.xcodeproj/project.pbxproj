@@ -7,8 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		028891DFF11EE927718D665A /* MacWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A98ED9783DCD4EED175790E /* MacWorkspace.swift */; };
 		0DA36F8EAEC4178369E56794 /* GlassCore in Frameworks */ = {isa = PBXBuildFile; productRef = CE4ABF9FA26B402D6DBCCED0 /* GlassCore */; };
 		11AFD4EED529D11CCBBDB094 /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = B32DE43968CE73C477CC3A30 /* Client.swift */; };
+		1DF3C9FABD90C67AB3A46A31 /* InteractionFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51BFAFF081539CF235AA7BB7 /* InteractionFeedback.swift */; };
 		2440838C3CA117C73B2D9DBC /* VideoPass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E4812C8CF1BE19A1C6AEE6 /* VideoPass.swift */; };
 		444BE909DBABB836639DD132 /* GlassSpace.m in Sources */ = {isa = PBXBuildFile; fileRef = 8E522ACA7606E11C25396F6A /* GlassSpace.m */; };
 		4644F7DA9B55B8DCE6A2629C /* WindowPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40708469B57F13DAC868BA7A /* WindowPicker.swift */; };
@@ -27,6 +29,7 @@
 		AE891B946507DD4A6F61B8F9 /* Accessibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77705FFD5BDC8771DA505734 /* Accessibility.swift */; };
 		B3B630EC690F321FD182F189 /* AppMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 095B0876F14CEC575CB3E998 /* AppMenus.swift */; };
 		B51DA2E6C1520F2FAC3A3616 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9494BE1D256A67B5AC849728 /* Renderer.swift */; };
+		CD612ADD436048BF1A015A1A /* QuickDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2273C5342309E39F0541078 /* QuickDock.swift */; };
 		D78344FE05CE83E9E363A75D /* GlassCore in Frameworks */ = {isa = PBXBuildFile; productRef = 63FBA6F48A4DA08DD9D98D0F /* GlassCore */; };
 		E8B54A3F8F2D2D2DEBA402D3 /* DesktopAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */; };
 		F4DB4D59068E5385DE1F9914 /* Text.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788B90A8F28A8C25D2160BC7 /* Text.swift */; };
@@ -49,7 +52,9 @@
 		382CDD13E60C7409EF531F22 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		40708469B57F13DAC868BA7A /* WindowPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowPicker.swift; sourceTree = "<group>"; };
 		4494FF78A66108CD52DB87B6 /* Glass Host.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Glass Host.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4A98ED9783DCD4EED175790E /* MacWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspace.swift; sourceTree = "<group>"; };
 		4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopAudio.swift; sourceTree = "<group>"; };
+		51BFAFF081539CF235AA7BB7 /* InteractionFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractionFeedback.swift; sourceTree = "<group>"; };
 		57879175284298780721CD62 /* CableBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CableBridge.swift; sourceTree = "<group>"; };
 		5CC8F94BDCB6B34C08E09CFC /* CommandsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandsView.swift; sourceTree = "<group>"; };
 		695E2DA9A615C93CDB1001A7 /* GlassUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassUITests.swift; sourceTree = "<group>"; };
@@ -67,6 +72,7 @@
 		9494BE1D256A67B5AC849728 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 		9B23B6B5080DAE4E85884F1E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		ADB46D9093A0C41C2452F925 /* Host.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Host.swift; sourceTree = "<group>"; };
+		B2273C5342309E39F0541078 /* QuickDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickDock.swift; sourceTree = "<group>"; };
 		B32DE43968CE73C477CC3A30 /* Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Client.swift; sourceTree = "<group>"; };
 		D0F6E7DA9F9611D2227B35C7 /* GlassUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GlassUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DF2372A9C939AABFC2B16631 /* Surface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Surface.swift; sourceTree = "<group>"; };
@@ -109,6 +115,7 @@
 				6D54DC1CB319CA2428049123 /* HostApp.swift */,
 				9B23B6B5080DAE4E85884F1E /* Info.plist */,
 				347B085D46186F8AC6C5EDBD /* InputRouter.swift */,
+				4A98ED9783DCD4EED175790E /* MacWorkspace.swift */,
 			);
 			path = Host;
 			sourceTree = "<group>";
@@ -159,7 +166,9 @@
 				4F6B2054F6785C5890A7CA78 /* DesktopAudio.swift */,
 				883E7739D7682AAB43E1CF63 /* GlassApp.swift */,
 				88A92A7B32AEFB6C623710B6 /* Info.plist */,
+				51BFAFF081539CF235AA7BB7 /* InteractionFeedback.swift */,
 				E1CD6CCE00EE233A415BD8FA /* Markup.swift */,
+				B2273C5342309E39F0541078 /* QuickDock.swift */,
 				9494BE1D256A67B5AC849728 /* Renderer.swift */,
 				DF2372A9C939AABFC2B16631 /* Surface.swift */,
 				788B90A8F28A8C25D2160BC7 /* Text.swift */,
@@ -312,7 +321,9 @@
 				77BCDADBDA8CBC2668FD50C6 /* CommandsView.swift in Sources */,
 				E8B54A3F8F2D2D2DEBA402D3 /* DesktopAudio.swift in Sources */,
 				5A35FB0B9F26566DFE03478E /* GlassApp.swift in Sources */,
+				1DF3C9FABD90C67AB3A46A31 /* InteractionFeedback.swift in Sources */,
 				992F29061D03F5027D5F088C /* Markup.swift in Sources */,
+				CD612ADD436048BF1A015A1A /* QuickDock.swift in Sources */,
 				B51DA2E6C1520F2FAC3A3616 /* Renderer.swift in Sources */,
 				FA050BFF04F8EFEE48469CE7 /* Surface.swift in Sources */,
 				F4DB4D59068E5385DE1F9914 /* Text.swift in Sources */,
@@ -334,6 +345,7 @@
 				9A89D9124071165DFC0E4CA4 /* Host.swift in Sources */,
 				58D39FE38A695B0D30AE1BCC /* HostApp.swift in Sources */,
 				5DC71DF9E0EF3CD2369F56BA /* InputRouter.swift in Sources */,
+				028891DFF11EE927718D665A /* MacWorkspace.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -418,7 +430,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -433,7 +445,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.9.0;
+				MARKETING_VERSION = 0.10.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -530,7 +542,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -551,7 +563,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.9.0;
+				MARKETING_VERSION = 0.10.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

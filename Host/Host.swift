@@ -35,6 +35,13 @@ final class Host: ObservableObject {
       if !control && shareText { shareText = false } else if sharing { restart() }
     }
   }
+  private let workspace = MacWorkspace()
+  @Published var approvedLaunches: Set<Launchable> = [] {
+    didSet { if sharing && oldValue != approvedLaunches { restart() } }
+  }
+  @Published var sharePreviews = false {
+    didSet { if sharing && oldValue != sharePreviews { restart() } }
+  }
   @Published var allowWindows = UserDefaults.standard.bool(forKey: "allowWindows") {
     didSet {
       UserDefaults.standard.set(allowWindows, forKey: "allowWindows")
@@ -137,6 +144,7 @@ final class Host: ObservableObject {
   private var capturedWindowSize: CGSize?
   private var pressingControl = false
   private var recovery = VideoRecovery()
+  private var stallRecovery = VideoRecovery()
   @Published var screens: [Display] = []
   private var listener: NWListener?
   private var link: Link?
@@ -150,6 +158,7 @@ final class Host: ObservableObject {
   private var lastEcho: Double = 0
   private var lastContext = Context()
   private var expires: Double = 0
+  var pairingSeconds: Int { max(0, Int(ceil(expires - now))) }
   private var timer: Timer?
   private let input = InputRouter()
   private let log = SessionLog()
@@ -188,16 +197,14 @@ final class Host: ObservableObject {
   private var cursorTimer: Timer?
   private var keepAliveTimer: Timer?
   private var lastVideoSent = 0.0
-  private var lastCursorPoint = CGPoint(x: -1, y: -1)
+  private var lastCursorPoint: CGPoint?
   private var lastCursorStyle: CursorStyle = .arrow
   private var current: Display? { screens.first { $0.id == selected } }
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   private var canControl: Bool { source == nil && control && accessibility && !locked }
-  private let hostID: String
-  var name: String {
-    let model = String((HostName.value).prefix(30))
-    return model + " · " + hostID
-  }
+  let hostID: String
+  var displayName: String { String(HostName.value.prefix(30)) }
+  var name: String { displayName + " · " + hostID }
   init() {
     hostID = UserDefaults.standard.string(forKey: "host") ?? String(UUID().uuidString.prefix(8))
     UserDefaults.standard.set(hostID, forKey: "host")
@@ -588,6 +595,21 @@ final class Host: ObservableObject {
       quality = Quality(
         constrained: ProcessInfo.processInfo.physicalMemory <= 8 << 30, profile: next)
       restart()
+    case .listWorkspace(let id, let t, let ticket):
+      guard permitted(id, t), let screen = current, !lastContext.secure else { return }
+      workspace.list(id, ticket: ticket, screen: screen.bounds, windows: allowWindows,
+        allowed: approvedLaunches, valid: { [weak self] in self?.workspaceReady(id) == true },
+        send: { [weak self] in self?.link?.send($0) })
+    case .previewWorkspace(let id, let t, let ticket, let ids):
+      guard permitted(id, t), allowWindows, sharePreviews, !lastContext.secure else { return }
+      workspace.thumbnails(id, ticket: ticket, ids: ids, valid: { [weak self] in
+        guard let self else { return false }
+        return self.sharePreviews && self.allowWindows && self.workspaceReady(id)
+      }, send: { [weak self] in self?.link?.send($0) })
+    case .focusWorkspace(let id, let t, let ticket, let choice):
+      switchWorkspace(id, t, ticket, choice)
+    case .pairWorkspace(let id, let t, let ticket, let pair):
+      switchWorkspace(id, t, ticket, pair.left, pair: pair)
     case .listApps(let id, let t, let ticket):
       guard permitted(id, t) else { return }
       let entries = NSWorkspace.shared.runningApplications.compactMap {
@@ -799,6 +821,31 @@ final class Host: ObservableObject {
     default: link?.close()
     }
   }
+  private func switchWorkspace(_ id: UUID, _ stamp: Double, _ ticket: UUID, _ choice: UUID,
+                               pair: WindowPair? = nil) {
+    guard workspaceReady(id), permitted(id, stamp), let screen = current,
+      pair == nil || allowWindows, !input.ax.snapshot(screen.bounds).secure
+    else {
+      if sharing, gate.id == id { link?.send(.workspaceResult(id, ticket, false)) }
+      return
+    }
+    input.release()
+    appMenus.invalidate()
+    workspace.focus(id, ticket: ticket, id: choice, screen: screen.bounds,
+      allowed: approvedLaunches, pair: pair, accessibility: input.ax, valid: { [weak self] in
+        guard let self else { return false }
+        return self.permitted(id, stamp) && self.workspaceReady(id) && (pair == nil || self.allowWindows)
+      }, reply: { [weak self] success in
+        guard let self, self.gate.id == id, self.sharing else { return }
+        self.link?.send(.workspaceResult(id, ticket, success && self.workspaceReady(id)))
+        self.pollFocus()
+      })
+  }
+  private func workspaceReady(_ id: UUID) -> Bool {
+    sharing && canControl && sessionUnlocked && gate.id == id && gate.presented &&
+      !lastContext.secure && AXIsProcessTrusted() && current?.bounds == CGDisplayBounds(selected)
+  }
+
   private func permitted(_ id: UUID, _ stamp: Double) -> Bool {
     canControl && gate.allows(id, stamp: stamp, now: now) && AXIsProcessTrusted()
       && current?.bounds == CGDisplayBounds(selected)
@@ -855,6 +902,25 @@ final class Host: ObservableObject {
     }
     worstStall = max(worstStall, Int((t - lastBeat - 0.25) * 1000))
     lastBeat = t
+    if t - lastEcho < 0.75, exchange.phase == .idle {
+      let stream = gate.id
+      capture?.checkProgress { [weak self] in
+        guard let self, self.gate.id == stream, self.sharing, self.exchange.phase == .idle,
+          self.now - self.lastEcho < 0.75 else { return }
+        guard self.stallRecovery.request(now: self.now) else {
+          self.end("Video stopped responding. Reconnect to try again.")
+          return
+        }
+        self.log.note(.recovery, run: self.run)
+        self.codec = .h264
+        if self.profile == .highRefresh {
+          self.profile = .responsive
+          self.quality = Quality(constrained: false, profile: self.profile)
+          self.budget = WriteBudget()
+        }
+        self.restart()
+      }
+    }
     pollFocus()
   }
   private func pollFocus() {
@@ -878,6 +944,7 @@ final class Host: ObservableObject {
         // Clicking into a different field should not end a selection drag.
         self.input.releaseKeys()
       }
+      if context.secure { self.workspace.reset() }
       self.lastContext = context
       self.link?.send(.context(context))
     }
@@ -914,6 +981,10 @@ final class Host: ObservableObject {
         announced.compressedAudio = true
         announced.cursorSync = true
         announced.gestures = true
+        announced.workspace = canControl
+        if canControl { announced.tilingArea = Accessibility.tilingArea(screen.bounds) }
+        announced.windowPairs = canControl && allowWindows && announced.tilingArea != nil
+        announced.previews = canControl && allowWindows && sharePreviews
         announced.allowsWindows = allowWindows
         announced.stylus = canControl
         announced.directTyping = canControl
@@ -981,16 +1052,8 @@ final class Host: ObservableObject {
           }
           let start = ProcessInfo.processInfo.systemUptime
           let n = frame.number
-          streamLink?.writeDirect(.video(frame)) { [weak self] in
-            let elapsed = ProcessInfo.processInfo.systemUptime - start
-            activeCapture?.sent(n)
-            DispatchQueue.main.async {
-              guard let self, self.gate.id == id else { return }
-              self.writing.remove(n)
-              self.writeTime.add(seconds: elapsed)
-              self.observeWrite(elapsed)
-            }
-          }
+          // Register before dispatching the write. A local completion or receipt
+          // can otherwise beat its registration on a busy main queue.
           DispatchQueue.main.async { [weak self] in
             guard let self, self.gate.id == id else { return }
             self.lastVideoSent = start
@@ -999,6 +1062,16 @@ final class Host: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.038) { [weak self] in
               guard let self, self.gate.id == id, self.writing.contains(n) else { return }
               self.observeWrite(self.now - start)
+            }
+          }
+          streamLink?.writeDirect(.video(frame)) { [weak self] in
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            activeCapture?.sent(n)
+            DispatchQueue.main.async {
+              guard let self, self.gate.id == id else { return }
+              self.writing.remove(n)
+              self.writeTime.add(seconds: elapsed)
+              self.observeWrite(elapsed)
             }
           }
         }
@@ -1057,7 +1130,9 @@ final class Host: ObservableObject {
     sentAt.removeAll()
     exchange.detach()
     gate = StreamGuard()
+    lastCursorPoint = nil
     applications = ApplicationList()
+    workspace.reset()
     catalog = WindowCatalog()
     listingWindows = false
     pressingControl = false
@@ -1075,16 +1150,16 @@ final class Host: ObservableObject {
     // when the desktop is static, preventing sawtooth RTT spikes and AP drops.
     let t = Timer(timeInterval: 0.035, repeats: true) { [weak self] _ in
       guard let self, self.sharing, self.gate.presented, self.bridge == nil,
-        self.now - self.lastVideoSent >= 0.03, self.lastCursorPoint.x >= 0
+        self.now - self.lastVideoSent >= 0.03, self.source == nil, let point = self.lastCursorPoint
       else { return }
-      self.link?.send(.cursor(self.lastCursorPoint, self.lastCursorStyle))
+      self.link?.send(.cursor(point, self.lastCursorStyle))
     }
     RunLoop.main.add(t, forMode: .common)
     keepAliveTimer = t
   }
   private func startCursorSync() {
     cursorTimer?.invalidate()
-    lastCursorPoint = CGPoint(x: -1, y: -1)
+    lastCursorPoint = nil
     let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
       self?.pollCursor()
     }
@@ -1096,14 +1171,17 @@ final class Host: ObservableObject {
       let event = CGEvent(source: nil)
     else { return }
     let pos = event.location
-    guard screen.bounds.contains(pos) else { return }
-    let style = Self.classifyCursor(NSCursor.currentSystem)
-    if hypot(pos.x - lastCursorPoint.x, pos.y - lastCursorPoint.y) >= 1 || style != lastCursorStyle
-    {
-      lastCursorPoint = pos
-      lastCursorStyle = style
-      link?.send(.cursor(pos, style))
+    guard screen.bounds.contains(pos) else {
+      if let lastCursorPoint { link?.send(.cursor(lastCursorPoint, .hidden)) }
+      lastCursorPoint = nil
+      return
     }
+    let style = Self.classifyCursor(NSCursor.currentSystem)
+    if let previous = lastCursorPoint, style == lastCursorStyle,
+      hypot(pos.x - previous.x, pos.y - previous.y) < 1 { return }
+    lastCursorPoint = pos
+    lastCursorStyle = style
+    link?.send(.cursor(pos, style))
   }
   private static func classifyCursor(_ cursor: NSCursor?) -> CursorStyle {
     guard let cursor else { return .arrow }
@@ -1155,7 +1233,10 @@ final class Host: ObservableObject {
     allowSound = false
     shareFiles = false
     shareText = false
+    approvedLaunches.removeAll()
+    sharePreviews = false
     recovery = VideoRecovery()
+    stallRecovery = VideoRecovery()
     source = nil
     ticks.removeAll()
     resetStream()

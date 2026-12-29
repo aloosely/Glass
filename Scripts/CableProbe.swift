@@ -4,7 +4,7 @@ import Network
 
 // Use only the local test fixture and a disposable key. No device discovery.
 let key = NetworkPolicy.key()
-let listening = try Cable.listener(key: key)
+let listening = try Cable.listener(key: key, on: .any)
 let bridge = CableBridge()
 let bytes = Data(repeating: 37, count: 1_048_593)
 let stream = UUID()
@@ -23,7 +23,12 @@ listening.newConnectionHandler = { connection in
   endpoint.start()
 }
 listening.stateUpdateHandler = { state in
-  if case .ready = state { bridge.start() }
+  if case .ready = state, let port = listening.port {
+    // The simulated USB daemon maps the device's fixed port to this test's listener.
+    do { try String(port.rawValue).write(toFile: "port", atomically: true, encoding: .utf8) }
+    catch { exit(5) }
+    bridge.start()
+  }
   if case .failed(let error) = state {
     print(error)
     exit(4)

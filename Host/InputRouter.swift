@@ -49,6 +49,7 @@ final class InputRouter {
       point(p, .down, right, count, screen, nil)
       point(p, .up, right, count, screen, nil)
     case .pointer(let p, let phase, let right, let count):
+      if !right && phase != .move { ax.trackDrag(phase, at: p) }
       point(p, phase, right, count, screen, nil)
     case .pen(let p, let phase, let sample):
       guard sample.valid else {

@@ -8,6 +8,10 @@ struct Mac: Identifiable, Equatable {
   let name: String
   let endpoint: NWEndpoint
   var id: String { String(name.suffix(8)) }
+  var displayName: String {
+    let suffix = " · " + id
+    return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+  }
 }
 
 final class Client: ObservableObject {
@@ -92,8 +96,10 @@ final class Client: ObservableObject {
       link?.sendReport(stream, sample, viaMedia: display?.mediaReports == true)
     }
     let fps = rendered.report(seconds: span)
+    lastSample = sample
+    let activity = sample.received == 0 ? "No new frames" : "\(fps) fps"
     let next =
-      "\(usb ? "USB" : (link?.path ?? "")) · \(codec.rawValue) · \(dimensions) · \(fps) fps · "
+      "\(usb ? "USB" : (link?.path ?? "")) · \(codec.rawValue) · \(dimensions) · \(activity) · "
       + String(format: "%.1f Mbps", Double(sample.kbps) / 1000)
     stats =
       next + (display?.wideColor == true ? " · P3" : "") + (link?.split == true ? " · Split" : "")
@@ -133,9 +139,362 @@ final class Client: ObservableObject {
     link?.send(.pressControl(stream, stamp, window.id, point))
   }
   @Published var context = GlassCore.Context()
-  enum PanelPage { case settings, commands, windows, apps }
+  enum PanelPage { case settings, commands, windows, apps, switching, input, display, performance }
   @Published private(set) var panel: PanelPage?
-  var menu: Bool { panel != nil }
+  enum WorkspaceOverlay: Equatable {
+    case find, overview(UUID?), pairing, arrange(UUID, CGPoint, Bool)
+  }
+  @Published private(set) var overlay: WorkspaceOverlay?
+  @Published private(set) var workspaceItems = [WorkspaceItem]()
+  @Published private(set) var appIcons: [UUID: UIImage] = [:]
+  @Published private(set) var thumbnails: [UUID: UIImage] = [:]
+  @Published private(set) var switching: UUID?
+  @Published private(set) var workspaceLoading = false
+  @Published private(set) var workspaceNotice = ""
+  @Published private(set) var controlsHidden = false
+  @Published private(set) var menuAnchor: CGPoint?
+  private var headingTargets: [(MenuHeading, CGRect)] = []
+  @Published private(set) var history = WorkspaceHistory()
+  private var pendingPair: WindowPair?
+  private var waitingTap: WorkspaceTap?
+  private var tapTimeout: DispatchWorkItem?
+  private var focusChangedDuringLoad = false
+  private var requestedPreviews = [UUID]()
+  private(set) var firstPairWindow: UUID?
+  private var pairReturn: WorkspaceOverlay?
+  var previousWindow: WorkspaceItem? {
+    guard let id = history.previous?.first else { return nil }
+    return workspaceItems.first { $0.id == id }
+  }
+  var switchBackLabel: String? { history.previous?.label(in: workspaceItems) }
+  var switchingTitle: String {
+    guard let switching else { return "Switching…" }
+    let target = pendingPair.map(WorkspaceDestination.pair) ?? .window(switching)
+    return target.label(in: workspaceItems) ?? "Switching…"
+  }
+  var swipeMode: ThreeFingerSwipes {
+    controls.swipes(workspace: workspaceAvailable, spaces: control && display?.gestures == true)
+  }
+  private var dockOrder = [UUID]()
+  private var workspaceTicket: UUID?
+  private var workspaceUpdated: Double = 0
+  private var workspaceTimer: DispatchWorkItem?
+  private var noticeTimer: DispatchWorkItem?
+  var workspaceAvailable: Bool {
+    control && presented && stream != nil && display?.window == nil &&
+      display?.workspace == true && !context.secure && markup == nil
+  }
+  var dockGroups: [UUID] { dockOrder }
+  var canPairWindows: Bool {
+    workspaceAvailable && display?.windowPairs == true && display?.allowsWindows == true
+      && display?.tilingArea != nil
+  }
+  var sidebarItems: [WorkspaceItem] { workspaceItems.isEmpty ? [] : history.sidebar }
+  var selectedItems: [WorkspaceItem] {
+    if case .overview(let group?) = overlay { return workspaceItems.filter { $0.app == group } }
+    if overlay == .pairing { return workspaceItems.filter(\.canPair) }
+    return workspaceItems
+  }
+  private var freshInput: Bool {
+    presented && control && !context.secure && stamp > 0 && now - heartbeat < 0.75
+  }
+
+  func showHeading(_ heading: MenuHeading, targets: [(MenuHeading, CGRect)]) {
+    guard freshInput, let rect = targets.first(where: { $0.0 == heading })?.1 else { return }
+    if !menu { showMenu(commands: true) }
+    guard browsingCommands else { return }
+    clearCommands()
+    headingTargets = targets
+    menuAnchor = CGPoint(x: rect.minX, y: rect.maxY + 4)
+    requestCommands(.heading(heading, context.window))
+  }
+
+  func outsideMenu(at point: CGPoint) {
+    if let next = headingTargets.first(where: { $0.1.contains(point) }) {
+      showHeading(next.0, targets: headingTargets)
+    } else { closeMenu() }
+  }
+
+  func showOverlay(_ value: WorkspaceOverlay, startingWith item: WorkspaceItem? = nil) {
+    guard control, presented, !context.secure, markup == nil, switching == nil else { return }
+    if case .arrange(let token, _, _) = value {
+      guard token == context.window else { return }
+    } else if !workspaceAvailable { return }
+    if value == .pairing && !canPairWindows { return }
+    if let item, !item.canPair || !workspaceItems.contains(item) { return }
+    if panel != nil { closeMenu() }
+    release()
+    pairReturn = nil
+    if value == .pairing, case .overview = overlay { pairReturn = overlay }
+    firstPairWindow = item?.id
+    overlay = value
+    if case .arrange = value { return }
+    if workspaceItems.isEmpty || now - workspaceUpdated > 16 {
+      loadWorkspace()
+    } else { requestPreviews() }
+  }
+
+  func cancelPairing() {
+    guard overlay == .pairing else { return }
+    if let pairReturn { showOverlay(pairReturn) } else { closeMenu() }
+  }
+
+  func performWindow(_ action: WindowAction, token: UUID, confirmed: Bool = false,
+                     at point: CGPoint = .zero) {
+    guard context.window == token, !context.secure, control, presented else { return }
+    if [.fill, .topLeft, .topRight, .bottomLeft, .bottomRight, .restore].contains(action),
+      display?.tilingArea == nil { return }
+    if action == .restore && context.canRestore != true { return }
+    if [.close, .zoom, .minimize].contains(action), let buttons = context.buttons,
+       !buttons.contains(where: { $0.action == action && $0.enabled }) { return }
+    if action == .close && !confirmed && !UserDefaults.standard.bool(forKey: "oneTapClose") {
+      showOverlay(.arrange(token, point, true))
+      return
+    }
+    closeMenu()
+    if !send(.window(action, token)) { notice("No connection. Try again.") }
+  }
+
+  private func notice(_ text: String) {
+    noticeTimer?.cancel()
+    workspaceNotice = text
+    let job = DispatchWorkItem { [weak self] in self?.workspaceNotice = "" }
+    noticeTimer = job
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: job)
+  }
+
+  private func clearWorkspace() {
+    cancelWaitingTap()
+    workspaceTimer?.cancel()
+    noticeTimer?.cancel()
+    workspaceTicket = nil
+    focusChangedDuringLoad = false
+    pendingPair = nil
+    requestedPreviews = []
+    workspaceUpdated = 0
+    workspaceItems = []
+    dockOrder = []
+    firstPairWindow = nil
+    pairReturn = nil
+    history = WorkspaceHistory()
+    appIcons = [:]
+    thumbnails = [:]
+    workspaceLoading = false
+    switching = nil
+    workspaceNotice = ""
+    overlay = nil
+  }
+
+  func loadWorkspace() {
+    guard workspaceAvailable, let stream, freshInput, !workspaceLoading, switching == nil else { return }
+    #if DEBUG && targetEnvironment(simulator)
+    if fixture { return }
+    #endif
+    let ticket = UUID()
+    focusChangedDuringLoad = false
+    workspaceLoading = true
+    workspaceTicket = ticket
+    link?.send(.listWorkspace(stream, stamp, ticket))
+    scheduleWorkspace(4) { client in
+      guard client.workspaceTicket == ticket, client.workspaceLoading else { return }
+      client.cancelWaitingTap()
+      client.workspaceLoading = false
+      client.workspaceTicket = nil
+      client.workspaceItems = []
+      client.dockOrder = []
+      client.requestedPreviews = []
+      client.thumbnails = [:]
+      if client.overlay != nil { client.notice("Couldn’t load apps. Tap Refresh.") }
+      client.scheduleWorkspace(3) { $0.loadWorkspace() }
+    }
+  }
+
+  private func scheduleWorkspace(_ seconds: Double, action: @escaping (Client) -> Void) {
+    workspaceTimer?.cancel()
+    let job = DispatchWorkItem { [weak self] in
+      // A timeout must still retire its ticket if Markup covered the desktop.
+      guard let self, self.stream != nil else { return }
+      action(self)
+    }
+    workspaceTimer = job
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: job)
+  }
+
+  private func acceptWorkspace(_ incoming: [WorkspaceItem], confirmed: WorkspaceDestination? = nil) {
+    let items = incoming.distinctTargets
+    workspaceUpdated = now
+    workspaceLoading = false
+    let live = Set(items.map(\.app))
+    var order = dockOrder.filter { live.contains($0) }
+    var seen = Set(order)
+    for item in items where seen.insert(item.app).inserted { order.append(item.app) }
+    dockOrder = order
+    history.update(items, confirmed: confirmed)
+    if !appIcons.keys.allSatisfy(live.contains) {
+      appIcons = appIcons.filter { live.contains($0.key) }
+    }
+    if items != workspaceItems { workspaceItems = items }
+    if !thumbnails.isEmpty { thumbnails = [:] }
+    requestedPreviews = []
+    if case .overview(let group?) = overlay, !live.contains(group) { overlay = .overview(nil) }
+    scheduleWorkspace(focusChangedDuringLoad ? 0.25 : 20) { $0.loadWorkspace() }
+    if let tap = waitingTap {
+      cancelWaitingTap()
+      if let stream, let ticket = workspaceTicket, workspaceAvailable, freshInput,
+        let target = tap.resolve(in: items, stream: stream, ticket: ticket, now: now)
+      {
+        sendSwitch(target, pair: nil, stream: stream, ticket: ticket, stamp: tap.stamp)
+        return
+      }
+      notice("The window list changed. Choose again.")
+    }
+    requestPreviews()
+  }
+
+  func requestPreviews() {
+    guard let stream, let ticket = workspaceTicket, !workspaceLoading,
+      display?.previews == true, freshInput else { return }
+    let showing: Bool
+    switch overlay {
+    case .overview, .pairing: showing = true
+    default: showing = false
+    }
+    let ids: [UUID] = showing && !UserDefaults.standard.bool(forKey: "iconsOnly")
+      ? selectedItems.lazy.filter { $0.kind == .window }.prefix(8).map(\.id) : []
+    guard requestedPreviews != ids else { return }
+    requestedPreviews = ids
+    if !thumbnails.isEmpty { thumbnails = thumbnails.filter { ids.contains($0.key) } }
+    link?.send(.previewWorkspace(stream, stamp, ticket, ids))
+  }
+
+  func switchBack() {
+    guard workspaceAvailable else { return }
+    guard let destination = history.previous else { notice("No previous window yet"); return }
+    open(destination)
+  }
+
+  func open(_ destination: WorkspaceDestination) {
+    switch destination {
+    case .pair(let pair):
+      guard history.pairs.contains(pair) else { return }
+      openPair(pair)
+    case .window(let id):
+      guard let item = workspaceItems.first(where: { $0.id == id }),
+        item.kind == .window || item.kind == .app else { return }
+      switchTo(item)
+    }
+  }
+
+  func forgetPair(_ pair: WindowPair) { history.forget(pair) }
+
+  func openPair(_ pair: WindowPair) {
+    guard canPairWindows, let (left, _) = pair.members(in: workspaceItems) else {
+      notice("One of these windows is no longer available.")
+      return
+    }
+    switchTo(left, pair: pair)
+  }
+
+  func switchTo(_ item: WorkspaceItem, pair: WindowPair? = nil) {
+    guard workspaceAvailable, switching == nil, let stream, workspaceItems.contains(item) else { return }
+    #if DEBUG && targetEnvironment(simulator)
+    if fixture {
+      closeMenu()
+      if item.kind == .launch {
+        let opened = WorkspaceItem(app: item.app, name: item.name, kind: .window)
+        acceptWorkspace(([opened] + workspaceItems.filter { $0.id != item.id }).confirmingFocus(opened.id))
+      } else {
+        acceptWorkspace(workspaceItems.confirmingFocus(item.id),
+                        confirmed: pair.map(WorkspaceDestination.pair) ?? .window(item.id))
+      }
+      if pair != nil { mode = .fit; fitRequest += 1 }
+      context.application = item.name
+      return
+    }
+    #endif
+    guard freshInput else { notice("Connection interrupted. Try again."); return }
+    if !workspaceLoading && (workspaceTicket == nil || now - workspaceUpdated >= 27) {
+      loadWorkspace()
+    }
+    guard let ticket = workspaceTicket else { notice("Updating apps. Choose again."); return }
+    if workspaceLoading {
+      guard pair == nil,
+        let tap = WorkspaceTap(item, stream: stream, ticket: ticket, stamp: stamp, now: now)
+      else { notice("Updating apps. Choose again."); return }
+      release()
+      waitingTap = tap
+      switching = item.id
+      let timeout = DispatchWorkItem { [weak self] in
+        guard let self, self.waitingTap != nil else { return }
+        self.cancelWaitingTap()
+        self.notice("Updating apps. Choose again.")
+      }
+      tapTimeout = timeout
+      DispatchQueue.main.asyncAfter(deadline: .now() + WorkspaceTap.lifetime, execute: timeout)
+      return
+    }
+    sendSwitch(item, pair: pair, stream: stream, ticket: ticket, stamp: stamp)
+  }
+
+  private func cancelWaitingTap() {
+    guard waitingTap != nil else { return }
+    tapTimeout?.cancel()
+    tapTimeout = nil
+    waitingTap = nil
+    switching = nil
+  }
+
+  private func sendSwitch(_ item: WorkspaceItem, pair: WindowPair?, stream: UUID, ticket: UUID,
+                          stamp: Double) {
+    guard !workspaceLoading, workspaceTicket == ticket, now - workspaceUpdated < 27 else {
+      notice("Updating apps. Choose again.")
+      loadWorkspace()
+      return
+    }
+    release()
+    pendingPair = pair
+    switching = item.id
+    if let pair {
+      link?.send(.pairWorkspace(stream, stamp, ticket, pair))
+    } else {
+      link?.send(.focusWorkspace(stream, stamp, ticket, item.id))
+    }
+    scheduleWorkspace(4.5) { client in
+      if client.workspaceTicket == ticket && client.switching == item.id { client.finishSwitch(false) }
+    }
+  }
+
+  private func finishSwitch(_ ok: Bool) {
+    let confirmed = switching
+    let pair = pendingPair
+    pendingPair = nil
+    switching = nil
+    workspaceTicket = nil
+    workspaceUpdated = 0
+    if ok {
+      let creating = pair.map { !history.pairs.contains($0) && !history.pairs.contains($0.swapped) } ?? false
+      if let confirmed {
+        let updated = workspaceItems.confirmingFocus(confirmed)
+        history.update(updated, confirmed: pair.map(WorkspaceDestination.pair) ?? .window(confirmed))
+        if updated != workspaceItems { workspaceItems = updated }
+      }
+      if pair != nil {
+        mode = .fit
+        fitRequest += 1
+        if creating { notice("Window pair saved for this stream") }
+      }
+      closeMenu()
+    } else if pair != nil {
+      notice("Couldn’t confirm both windows. Check their sizes and Space on the Mac.")
+    } else { notice("Couldn’t confirm the switch. Check the Mac or choose again.") }
+    loadWorkspace()
+  }
+
+  #if DEBUG && targetEnvironment(simulator)
+  private var fixture = false
+  #endif
+
+  var menu: Bool { panel != nil || overlay != nil || switching != nil }
   var browsingCommands: Bool { panel == .commands }
 
   func showPage(_ next: PanelPage) {
@@ -147,6 +506,14 @@ final class Client: ObservableObject {
   }
   func closeMenu() {
     guard menu else { return }
+    cancelWaitingTap()
+    firstPairWindow = nil
+    pairReturn = nil
+    overlay = nil
+    if !thumbnails.isEmpty { thumbnails = [:] }
+    if display?.previews == true && panel == nil { requestPreviews() }
+    menuAnchor = nil
+    headingTargets = []
     panel = nil
     log.note(.settingsClosed, run: run)
     clearCommands()
@@ -161,9 +528,39 @@ final class Client: ObservableObject {
     }
   }
   var trackpad: Bool { controls.trackpad }
+  var threeFingerTap: ThreeFingerTap {
+    let tap = controls.threeFingerTap ?? .zoom
+    return availableTaps.contains(tap) ? tap : .zoom
+  }
+  var availableTaps: [ThreeFingerTap] {
+    ThreeFingerTap.allCases.filter {
+      switch $0 {
+      case .search, .overview, .back: return workspaceAvailable
+      case .keyboard: return control
+      default: return true
+      }
+    }
+  }
   var invertScroll: Bool { controls.invertScroll }
   @Published var mode: Mode = .fit
   private(set) var stats = ""
+  private(set) var lastSample: PerformanceSample?
+  var refreshWait: Int { recovery.remaining(now: now) }
+  func refreshFromMenu() {
+    guard menu, presented, exchange.phase == .idle, refreshWait == 0 else { return }
+    refreshVideo()
+  }
+  func openKeyboard(draft: Bool) {
+    guard control, presented, !context.secure, markup == nil else { return }
+    requestDraft = draft
+    closeMenu()
+    keyboardRequest += 1
+  }
+  func fitDesktop() {
+    mode = .fit
+    fitRequest += 1
+    closeMenu()
+  }
   @Published var stream: UUID?
   @Published var viewID = UUID()
   // Do not put UIKit, text services or Metal startup on the critical path
@@ -171,9 +568,10 @@ final class Client: ObservableObject {
   @Published var hasImage = false
   @Published var presented = false
   @Published var markup: UIImage?
+  @Published var fitRequest = 0
   @Published var keyboardRequest = 0
   var requestDraft = false
-  var paint: ((CVPixelBuffer, UInt64) -> Void)?
+  var paint: ((CVPixelBuffer, UUID, UInt64) -> Void)?
   var snapshot: (() -> UIImage?)?
   var resetInput: (() -> Void)?
   var cursorMoved: ((CGPoint, CursorStyle) -> Void)?
@@ -211,15 +609,32 @@ final class Client: ObservableObject {
         // UI fixture only. Never connect to or capture a desktop.
         target = Mac(name: "Test Mac", endpoint: .hostPort(host: "127.0.0.1", port: 1))
         var source = Display(1, "Test screen", CGRect(x: 0, y: 0, width: 1210, height: 834))
+        fixture = true
+        source.workspace = true
+        source.windowPairs = true
+        source.tilingArea = source.bounds
+        context.canRestore = true
         source.profile = .automatic
         source.allowsWindows = true
         source.diagnostics = true
+        source.gestures = true
+        source.pacing = true
         display = source
         displays = [source]
         control = true
         stream = UUID()
         hasImage = true
         presented = true
+        context.application = "Photos"
+        context.window = UUID()
+        let notes = UUID()
+        acceptWorkspace([
+          WorkspaceItem(app: UUID(), name: "Photos", title: "Pacific Coast", kind: .window, active: true),
+          WorkspaceItem(app: notes, name: "Notes", title: "Weekend itinerary", kind: .window),
+          WorkspaceItem(app: notes, name: "Notes", title: "Packing list", kind: .minimized),
+          WorkspaceItem(app: UUID(), name: "Safari", title: "Coast trail", kind: .window),
+          WorkspaceItem(app: UUID(), name: "Reminders", kind: .launch)
+        ])
         return
       }
     #endif
@@ -281,7 +696,8 @@ final class Client: ObservableObject {
       guard let self, self.browser === b, self.target == nil else { return }
       switch state {
       case .waiting, .failed: self.status = "Check Local Network access in Settings."
-      case .ready: break
+      case .ready:
+        if self.status == "Check Local Network access in Settings." { self.status = "" }
       default: break
       }
     }
@@ -322,29 +738,20 @@ final class Client: ObservableObject {
   }
   private var usbListener: NWListener?
   private var usb = false
-  func connectManual(host: String, port: UInt16, id: String, code: String? = nil) {
-    let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !cleanHost.isEmpty, port > 0, let nwPort = NWEndpoint.Port(rawValue: port),
-      cleanID.count == 8, cleanID.allSatisfy({ $0.isHexDigit })
-    else {
-      status = "Enter a valid host/IP, port, and 8-character Mac ID."
-      return
-    }
-    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(cleanHost), port: nwPort)
-    let mac = Mac(name: "\(cleanHost) · \(cleanID)", endpoint: endpoint)
-    disconnect()
-    if let code, !code.isEmpty {
-      pair(mac, code: code)
-    } else if let secret = try? Vault.read(mac.id) {
-      key = secret
-      connect(mac, secret: secret, pair: false)
+  func connectManual(_ address: ManualAddress, code: String) {
+    guard let port = NWEndpoint.Port(rawValue: address.port),
+      code.isEmpty || NetworkPolicy.bootstrap(code) != nil else { return }
+    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(address.host), port: port)
+    let mac = Mac(name: "\(address.host) · \(address.id)", endpoint: endpoint)
+    if code.isEmpty {
+      choose(mac)
     } else {
-      pairing = mac
+      disconnect()
+      pair(mac, code: code)
     }
   }
   func enterBackground() {
-    guard let mac = target, accepted, !usb else {
+    guard let mac = target, accepted, !usb, expectedWindow == nil else {
       if target != nil { disconnect() }
       return
     }
@@ -410,7 +817,7 @@ final class Client: ObservableObject {
   }
   private func connect(_ mac: Mac, secret: Data, pair: Bool, connection: NWConnection? = nil) {
     target = mac
-    status = attempts == 0 ? "Connecting…" : "Reconnecting…"
+    status = attempts == 0 ? "Connecting…" : "Reconnecting · try \(attempts) of 5"
     heartbeat = now
     #if !targetEnvironment(simulator)
       VideoPass.warmUp()
@@ -492,8 +899,9 @@ final class Client: ObservableObject {
         return
       }
       self.attempts += 1
+      if self.route == .automatic && self.attempts >= 2 { self.sessionWide = true }
       self.browse(widen: self.sessionWide)
-      self.status = "Reconnecting…"
+      self.status = "Reconnecting · try \(self.attempts) of 5"
       let token = self.generation
       DispatchQueue.main.asyncAfter(deadline: .now() + Double(min(self.attempts, 3))) {
         guard self.generation == token else { return }
@@ -573,6 +981,22 @@ final class Client: ObservableObject {
       let task = DispatchWorkItem { [weak self] in self?.controlHint = false }
       controlHintTask = task
       DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: task)
+    case .message(.workspace(let id, let ticket, let items)):
+      guard workspaceAvailable, stream == id, workspaceTicket == ticket, workspaceLoading else { return }
+      acceptWorkspace(items)
+    case .message(.workspaceIcon(let id, let app, let data)):
+      guard workspaceAvailable, stream == id, workspaceItems.contains(where: { $0.app == app }),
+        data.count <= 30000, let icon = UIImage(data: data) else { return }
+      appIcons[app] = icon
+    case .message(.workspacePreview(let id, let ticket, let item, let data)):
+      guard workspaceAvailable, stream == id, workspaceTicket == ticket, display?.previews == true,
+        requestedPreviews.contains(item), overlay != nil, !UserDefaults.standard.bool(forKey: "iconsOnly"),
+        selectedItems.contains(where: { $0.id == item && $0.kind == .window }),
+        data.count <= 30000, let preview = UIImage(data: data) else { return }
+      thumbnails[item] = preview
+    case .message(.workspaceResult(let id, let ticket, let success)):
+      guard stream == id, switching != nil, waitingTap == nil, workspaceTicket == ticket else { return }
+      finishSwitch(success)
     case .message(.apps(let id, let ticket, let choices)):
       guard stream == id, menu, appRequest == ticket, control else { return }
       applications = choices
@@ -612,7 +1036,19 @@ final class Client: ObservableObject {
         clearCommands()
         commandResult = .unavailable
       }
+      let changed = c.window != context.window || c.application != context.application
+      if changed {
+        if menuAnchor != nil { closeMenu() }
+        if case .arrange = overlay { closeMenu() }
+      }
       context = c
+      if c.secure {
+        clearWorkspace()
+        if menuAnchor != nil || panel == .apps { closeMenu() }
+      } else if changed && switching == nil {
+        if workspaceLoading { focusChangedDuringLoad = true }
+        else { scheduleWorkspace(0.25) { $0.loadWorkspace() } }
+      }
     case .message(.cursor(let pos, let style)):
       cursorMoved?(pos, style)
     case .message(.menuReply(let id, let ticket, let response)):
@@ -624,6 +1060,8 @@ final class Client: ObservableObject {
       stamp = t
       heartbeat = now
       link?.send(.echo(t))
+      if workspaceAvailable && !workspaceLoading && switching == nil &&
+         (workspaceUpdated == 0 || now - workspaceUpdated > 24) { loadWorkspace() }
     case .sound(let sound):
       guard sound.stream == stream, presented, display?.audioActive == true, display?.window == nil
       else { return }
@@ -681,7 +1119,7 @@ final class Client: ObservableObject {
                 return
               }
               if let paint = self.paint {
-                paint(image, frame.number)
+                paint(image, frame.stream, frame.number)
               } else {
                 self.first = (image, frame.number)
                 if !self.hasImage { self.hasImage = true }
@@ -710,8 +1148,8 @@ final class Client: ObservableObject {
     link?.send(.refreshVideo(stream))
   }
   func flush() {
-    if let first {
-      paint?(first.0, first.1)
+    if let first, let stream {
+      paint?(first.0, stream, first.1)
       self.first = nil
     }
   }
@@ -726,7 +1164,7 @@ final class Client: ObservableObject {
     probe.visible(n, now: time)
   }
   func didDraw(_ id: UUID, _ n: UInt64) {
-    guard stream == id else { return }
+    guard stream == id, presented || (n == 1 && lastFrame >= 1) else { return }
     if let start = arrived.removeValue(forKey: n) { drawTime.add(seconds: now - start) }
     rendered.rendered(n)
     guard !presented else { return }
@@ -810,14 +1248,21 @@ final class Client: ObservableObject {
     return true
   }
   func release() {
+    cancelWaitingTap()
     send(.release)
     resetInput?()
   }
   func showMenu(commands: Bool = false) {
     guard presented, stream != nil, !menu, markup == nil else { return }
     release()
+    if !commands { controlsHidden = false }
     panel = commands ? .commands : .settings
     log.note(.settingsOpened, run: run)
+  }
+  func hideControls() {
+    controlsHidden = true
+    closeMenu()
+    notice("Hold two fingers on the desktop to show controls.")
   }
   func clearCommands() {
     if commandRequest != nil { send(.release) }
@@ -968,6 +1413,7 @@ final class Client: ObservableObject {
     checkTimer = nil
     if stream != nil && now - lastReport > 0.2 { report(now) }
     sample = PerformanceSample()
+    lastSample = nil
     decodeTime = Timings()
     drawTime = Timings()
     readyTime = Timings()
@@ -986,8 +1432,10 @@ final class Client: ObservableObject {
     probe = InteractionProbe(diagnostics: timing)
     audio.stop()
     exchange.detach()
+    resetInput?()
+    if menuAnchor != nil { closeMenu() }
+    clearWorkspace()
     if !preservingView {
-      resetInput?()
       paint = nil
       snapshot = nil
       resetInput = nil
@@ -1013,6 +1461,7 @@ final class Client: ObservableObject {
     count = 0
   }
   func disconnect(_ reason: String = "") {
+    controlsHidden = false
     if accepted { log.note(.disconnected, run: run) }
     usbListener?.cancel()
     usbListener = nil
@@ -1030,7 +1479,7 @@ final class Client: ObservableObject {
     attempts = 0
     soundProblem = false
     accepted = false
-    if browser == nil { browse() }
+    if browser == nil || (route == .automatic && widenedSearch) { browse() }
     status = reason
     old?.write(.message(.end("Disconnected"))) { old?.close() }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { old?.close() }

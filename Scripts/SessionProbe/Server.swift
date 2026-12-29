@@ -15,6 +15,13 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
   private let choice = WindowOption(application: "Glass Probe", title: "Colors")
   private var stream = UUID()
   private var stage = 0
+  private var listing: UUID?
+  private let notes = WorkspaceItem(app: UUID(), name: "Notes", title: "Test document", kind: .minimized)
+  private let companion = WorkspaceItem(app: UUID(), name: "Photos", title: "Test image", kind: .window)
+  private let menu = MenuRow(title: "Test action", enabled: true)
+  private var switched = false
+  private var paired = false
+  private var commandExecuted = false
   private var tick: Timer?
   private var done = false
   private var acknowledged: UInt64 = 0
@@ -119,7 +126,41 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
         advance()
       case .select(1, .h264) where stage == 2:
         advance()
-      case .end(let result) where stage == 3 && result == "verified" && acknowledged >= 4:
+      case .refreshVideo(let id) where stage == 3 && id == stream:
+        advance()
+      // Synthetic stage only. Never forward a received event to macOS.
+      case .input(let id, _, .release) where stage == 4 && id == stream: break
+      case .listWorkspace(let id, _, let ticket) where stage == 4 && id == stream:
+        listing = ticket
+        if !switched {
+          var context = Context()
+          context.application = "Probe"
+          context.headings = [MenuHeading("File", CGRect(x: 50, y: 0, width: 36, height: 20))]
+          link.send(.context(context))
+        }
+        let restored = WorkspaceItem(id: notes.id, app: notes.app, name: notes.name,
+                                     title: notes.title, kind: .window, active: true)
+        link.send(.workspace(id, ticket, switched ? [restored, companion] : [notes]))
+      case .focusWorkspace(let id, _, let ticket, let target)
+        where stage == 4 && id == stream && listing == ticket && target == notes.id && !switched:
+        listing = nil
+        switched = true
+        link.send(.workspaceResult(id, ticket, true))
+      case .pairWorkspace(let id, _, let ticket, let pair)
+        where stage == 4 && id == stream && switched && !paired && listing == ticket
+          && pair.left == notes.id && pair.right == companion.id:
+        listing = nil
+        paired = true
+        link.send(.workspaceResult(id, ticket, true))
+      case .requestMenu(let id, _, let ticket, .heading(let heading, nil))
+        where id == stream && paired && heading.title == "File":
+        link.send(.menuReply(id, ticket, .list("File", [menu], canGoBack: true)))
+      case .requestMenu(let id, _, let ticket, .choose(let action))
+        where id == stream && switched && action == menu.id:
+        commandExecuted = true
+        link.send(.menuReply(id, ticket, .performed))
+      case .end(let result) where stage == 4 && result == "verified" && acknowledged >= 4
+        && switched && paired && commandExecuted:
         finish(nil)
       default: finish("Unexpected event during stage \(stage)")
       }
@@ -149,6 +190,11 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
     var source = desktop
     source.profile = stage >= 2 ? .economy : .automatic
     source.allowsWindows = true
+    source.workspace = stage == 4
+    if stage == 4 {
+      source.windowPairs = true
+      source.tilingArea = source.bounds
+    }
     if stage == 1 || stage == 2 { source.window = choice }
     Task { @MainActor in
       do {
@@ -169,7 +215,7 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
           }
         }
         self.capture = capture
-        connection?.send(.stream(id, source, [desktop], codec, 480, 300, false))
+        connection?.send(.stream(id, source, [desktop], codec, 480, 300, stage == 4))
         try await capture.start()
       } catch { finish("Capture failed: \(error)") }
     }
@@ -183,7 +229,7 @@ final class SessionProbe: NSObject, NSApplicationDelegate, @unchecked Sendable {
     panel?.orderOut(nil)
     print(
       error
-        ?? "PASS · changing panel confirmed in four streams including window, power saving and desktop return"
+        ?? "PASS · five streams, window, power saving, desktop return, refresh, workspace selection, pair and menu reply"
     )
     fflush(stdout)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { exit(error == nil ? 0 : 1) }

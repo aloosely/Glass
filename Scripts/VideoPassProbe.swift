@@ -11,6 +11,16 @@ import Metal
       print("Metal pipeline unavailable")
       exit(1)
     }
+    for fullRange in [false, true] {
+      checkChart(queue: queue, pass: pass, fullRange: fullRange)
+    }
+    print(
+      "PASS · Metal full and video range black, white, red, blue and letterbox at four sharpening levels"
+    )
+  }
+
+  static func checkChart(queue: MTLCommandQueue, pass: VideoPass, fullRange: Bool) {
+    let gpu = queue.device
     let d = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .bgra8Unorm, width: 192, height: 128, mipmapped: false)
     d.usage = .renderTarget
@@ -22,12 +32,18 @@ import Metal
       as CFDictionary
     precondition(
       CVPixelBufferCreate(
-        nil, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs, &image) == 0)
+        nil, 128, 128,
+        fullRange
+          ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs, &image) == 0)
     let buffer = image!
     CVPixelBufferLockBaseAddress(buffer, [])
     let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!.assumingMemoryBound(to: UInt8.self)
     let uv = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!.assumingMemoryBound(to: UInt8.self)
-    let colors: [[UInt8]] = [[16, 128, 128], [235, 128, 128], [63, 102, 240], [32, 240, 118]]
+    let colors: [[UInt8]] =
+      fullRange
+      ? [[0, 128, 128], [255, 128, 128], [54, 99, 255], [18, 255, 116]]
+      : [[16, 128, 128], [235, 128, 128], [63, 102, 240], [32, 240, 118]]
     for y in 0..<128 {
       for x in 0..<128 {
         let c = colors[(y / 64) * 2 + x / 64]
@@ -61,7 +77,5 @@ import Metal
         }
       }
     }
-    print(
-      "PASS · Metal video-range black, white, red, blue and letterbox at four sharpening levels")
   }
 }

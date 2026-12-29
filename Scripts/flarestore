@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Package a Release device build or verify the public Glass testing feed."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+sys.dont_write_bytecode = True
+import altstore
+
+root = Path(__file__).resolve().parents[1]
+out = root / ".build" / "FlareStore"
+repo = "https://github.com/aloosely/Glass"
+raw = "https://raw.githubusercontent.com/aloosely/Glass"
+feed = raw + "/flarestore-testing/source.json"
+
+
+def fetch(url):
+    return subprocess.check_output([
+        "curl", "-q", "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
+        "--max-time", "75", "-fsSL", url,
+    ])
+
+
+def manifest(ipa):
+    with zipfile.ZipFile(ipa) as z:
+        info = plistlib.loads(z.read("Payload/Glass.app/Info.plist"))
+        if any(not name.startswith("Payload/Glass.app/") and name != "Payload/"
+               or name.endswith((".debug.dylib", ".p8", ".cer")) for name in z.namelist()):
+            raise ValueError("Unexpected content in iPad package")
+    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    tag = f"v{version}-test.{build}"
+    base = f"{repo}/releases/download/{tag}"
+    data = json.loads(altstore.assets(base, ipa)["/source.json"][1])
+    icon = f"{raw}/{tag}/Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024%401x.png"
+    data.update(name="Glass Testing", website=repo, iconURL=icon, subtitle="Glass for iPad")
+    app = data["apps"][0]
+    entry = app["versions"][0]
+    note = (f"Test build {build}. Use the matching Glass Host from {tag}. "
+            "Try window pairs, three-finger switching and the new pairing screen.")
+    entry["localizedDescription"] = note
+    app.update(developerName="aloosely", iconURL=icon, tintColor=data["tintColor"],
+               localizedDescription="Control your paired Mac from iPad. Requires iPadOS 26 and "
+                                    "macOS 26 or later. This feed is for testing.",
+               version=version, versionDate=entry["date"], versionDescription=note,
+               downloadURL=entry["downloadURL"], size=entry["size"])
+    return data, tag
+
+
+def package():
+    built = root / ".build/Xcode/Build/Products/Release-iphoneos/Glass.app"
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        app = Path(stage) / "Payload/Glass.app"
+        subprocess.run(["ditto", "--norsrc", "--noextattr", built, app], check=True)
+        subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", app / "Glass"], check=True)
+        # FlareStore re-signs the standalone app at install time.
+        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+        subprocess.run(["/usr/bin/zip", "-qrX", "Glass.ipa", "Payload"], cwd=stage, check=True)
+        ipa = Path(stage) / "Glass.ipa"
+        data, tag = manifest(ipa)
+        ipa.replace(out / "Glass.ipa")
+    (out / "source.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    digest = data["apps"][0]["versions"][0]["sha256"]
+    (out / "SHA256SUMS").write_text(f"{digest}  Glass.ipa\n")
+    print(tag, digest, out)
+
+
+def verify():
+    expected, tag = manifest(out / "Glass.ipa")
+    if json.loads(fetch(feed)) != expected:
+        raise ValueError("The live testing feed does not match the local build")
+    entry = expected["apps"][0]["versions"][0]
+    binary = fetch(entry["downloadURL"])
+    if len(binary) != entry["size"] or hashlib.sha256(binary).hexdigest() != entry["sha256"]:
+        raise ValueError("IPA size or checksum mismatch")
+    if fetch(f"{repo}/releases/download/{tag}/SHA256SUMS") != (out / "SHA256SUMS").read_bytes():
+        raise ValueError("Published checksums differ")
+    if fetch(expected["iconURL"]) != (root / "Pad/Assets.xcassets/AppIcon.appiconset/Glass-1024@1x.png").read_bytes():
+        raise ValueError("Published icon differs")
+    print("Verified anonymous feed, icon, IPA and checksum", tag, feed)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare public assets with the local IPA")
+    if parser.parse_args().check:
+        verify()
+    else:
+        package()

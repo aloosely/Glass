@@ -3,17 +3,20 @@ import Foundation
 import GlassCore
 import Network
 
-// A Mac decoder for the same four-stage protocol trial as the simulator.
+// A Mac decoder for the same five-stage protocol trial as the simulator.
 // Confirms decoded changes only. The simulator observer checks presentation.
 @main
 final class Receiver {
   private var channel: GlassCore.Link!
   private var decoder: Decoder?
   private var current: UUID?
+  private var restored = false
   private var ticket: UUID?
   private var mode = 0
   private var samples: [Bool] = []
   private var waiting = false
+  private var stamp = 0.0
+  private var heading: MenuHeading?
 
   static func main() {
     let receiver = Receiver()
@@ -34,9 +37,11 @@ final class Receiver {
     switch packet {
     case .message(.mediaOffer(let ticket, let port, let key)):
       channel.joinMedia(ticket, port: port, key: key, route: .lan)
-    case .message(.tick(let t)): channel.send(.echo(t))
+    case .message(.tick(let t)):
+      stamp = t
+      channel.send(.echo(t))
     case .message(.stream(let id, let display, _, let codec, let width, let height, let enabled)):
-      guard channel.split, !enabled, width == 480, height == 300, id != current,
+      guard channel.split, enabled == (mode == 4), width == 480, height == 300, id != current,
         (display.window != nil) == (mode == 1 || mode == 2),
         display.profile == (mode >= 2 ? .economy : .automatic)
       else { exit(3) }
@@ -47,6 +52,35 @@ final class Receiver {
     case .message(.windows(let id, let token, let options)):
       guard token == ticket, current == id, let target = options.first else { exit(4) }
       channel.send(.watchWindow(id, target.id))
+    case .message(.context(let context)) where mode == 5:
+      heading = context.headings?.first
+    case .message(.workspace(let id, let request, let items)) where mode == 5:
+      guard id == current, ticket == request, let item = items.first else { exit(8) }
+      if restored {
+        guard items.count == 2, item.active, items.allSatisfy(\.canPair) else { exit(12) }
+        channel.send(.pairWorkspace(id, stamp, request, WindowPair(left: item.id, right: items[1].id)))
+      } else {
+        guard item.kind == .minimized else { exit(8) }
+        channel.send(.focusWorkspace(id, stamp, request, item.id))
+      }
+    case .message(.workspaceResult(let id, let request, true)):
+      guard id == current, ticket == request, let heading else { exit(9) }
+      let command = UUID()
+      ticket = command
+      if !restored {
+        restored = true
+        channel.send(.listWorkspace(id, stamp, command))
+        return
+      }
+      channel.send(.requestMenu(id, stamp, command, .heading(heading, nil)))
+    case .message(.menuReply(let id, let request, .list("File", let rows, true))):
+      guard id == current, ticket == request, let item = rows.first, item.enabled else { exit(10) }
+      let command = UUID()
+      ticket = command
+      channel.send(.requestMenu(id, stamp, command, .choose(item.id)))
+    case .message(.menuReply(let id, let request, .performed)):
+      guard id == current, ticket == request else { exit(11) }
+      channel.write(.message(.end("verified"))) { exit(0) }
     case .video(let frame):
       guard current == frame.stream, let decoder else { return }
       do {
@@ -78,7 +112,11 @@ final class Receiver {
       channel.send(.listWindows(id, request))
     case 2: channel.send(.profile(id, .economy))
     case 3: channel.send(.select(1, .h264))
-    case 4: channel.write(.message(.end("verified"))) { exit(0) }
+    case 4: channel.send(.refreshVideo(id))
+    case 5:
+      let request = UUID()
+      ticket = request
+      channel.send(.listWorkspace(id, stamp, request))
     default: exit(7)
     }
   }

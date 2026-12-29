@@ -17,9 +17,9 @@ with tempfile.TemporaryDirectory(prefix='glass-usb-',dir='/tmp') as tmp:
         listener.bind(path)
         listener.settimeout(20)
         listener.listen(2)
-        probe = subprocess.Popen([work/'probe'])
+        probe = subprocess.Popen([work/'probe'],cwd=work)
         try:
-            for kind in ('ListDevices','Connect'):
+            for kind,device in [('ListDevices',None), ('Connect',123), ('Connect',456)]:
                 conn,_ = listener.accept()
                 with conn:
                     conn.settimeout(5)
@@ -35,14 +35,23 @@ with tempfile.TemporaryDirectory(prefix='glass-usb-',dir='/tmp') as tmp:
                     fields=plistlib.loads(read(n-16))
                     assert fields['MessageType']==kind
                     if kind=='ListDevices':
-                        reply={'DeviceList':[{'DeviceID':123,'Properties':{'ConnectionType':'USB'}}]}
+                        reply={'DeviceList':[
+                            {'DeviceID':123,'Properties':{'ConnectionType':'USB'}},
+                            {'DeviceID':456,'Properties':{'ConnectionType':'USB'}}]}
                     else:
-                        assert fields['DeviceID']==123 and socket.ntohs(fields['PortNumber'])==49371
-                        reply={'Number':0,'MessageType':'Result'}
+                        assert fields['DeviceID']==device and socket.ntohs(fields['PortNumber'])==49371
+                        reply={'Number':0 if device==456 else 3,'MessageType':'Result'}
                     payload=plistlib.dumps(reply)
                     conn.sendall(struct.pack('<IIII',len(payload)+16,1,8,tag)+payload)
-                    if kind=='Connect':
-                        with socket.create_connection(('127.0.0.1',49371),5) as ipad:
+                    if device!=456:
+                        # Like usbmuxd, leave the socket open until the client has
+                        # read the full reply and moved on to the next request.
+                        assert conn.recv(1)==b''
+                    else:
+                        # The device port above must still be Glass's actual USB port.
+                        # Use the OS-assigned port on this Mac to allow concurrent runs.
+                        port = int((work/'port').read_text())
+                        with socket.create_connection(('127.0.0.1',port),5) as ipad:
                             while probe.poll() is None:
                                 readable,_,_=select.select([ipad,conn],[],[],1)
                                 for src in readable:

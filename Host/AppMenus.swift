@@ -37,7 +37,12 @@ final class AppMenus {
     let now = ProcessInfo.processInfo.systemUptime
     let transaction = UUID()
     let name = app.localizedName ?? "Mac"
-    if action == .root {
+    let heading: MenuHeading?
+    if case .heading(let item, let token) = action {
+      guard window == token else { reply(.unavailable); return }
+      heading = item
+    } else { heading = nil }
+    if action == .root || heading != nil {
       invalidate()
       owner = pid
       self.window = window
@@ -49,7 +54,7 @@ final class AppMenus {
     }
     var selected: Entry?
     switch action {
-    case .root: break
+    case .root, .heading: break
     case .parent:
       guard trail.count > 1 else {
         reply(.unavailable)
@@ -86,6 +91,13 @@ final class AppMenus {
       guard let root = path.first, CFEqual(root.container, bar), let parent = path.last else {
         failed()
         return
+      }
+      if let heading {
+        guard let item = bar.menuChildren.first(where: {
+          $0.rect == heading.frame && $0.menuTitle == heading.title
+        }), item.menuEnabled, item.value(kAXHiddenAttribute) as? Bool != true,
+          let child = item.submenu else { failed(); return }
+        path.append(Page(title: heading.title, container: child))
       }
       if let entry {
         guard parent.container.menuChildren.contains(where: { CFEqual($0, entry.element) }),
@@ -184,7 +196,7 @@ final class AppMenus {
 extension AXUIElement {
   fileprivate var menuEnabled: Bool { value(kAXEnabledAttribute) as? Bool == true }
   fileprivate var menuTitle: String? { value(kAXTitleAttribute) as? String }
-  fileprivate var menuChildren: [AXUIElement] {
+  var menuChildren: [AXUIElement] {
     var values: CFArray?
     guard
       AXUIElementCopyAttributeValues(self, kAXChildrenAttribute as CFString, 0, 180, &values)
